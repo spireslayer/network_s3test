@@ -8,12 +8,15 @@ import {
   hfCompileWasmGz,
 } from "../lib/hf-transport.js";
 
-const BUILD = "tb-sota-r3";
+const BUILD = "tb-sota-r4";
 const CACHE_NAME = "tb-sota-r3-hf";
 const HF_BASE = getHfBase("tinybunny/");
 const scope = new URL("./", location.href);
 const params = new URLSearchParams(location.search);
 
+const stageEl = document.querySelector("#stage");
+const rotateOverlay = document.querySelector("#rotate-overlay");
+const rotateStatus = document.querySelector("#rotate-status");
 const bootOverlay = document.querySelector("#boot-overlay");
 const bootMessage = document.querySelector("#boot-message");
 const bootRetry = document.querySelector("#boot-retry");
@@ -28,11 +31,106 @@ const diagJson = document.querySelector("#diag-json");
 
 const isMobileUA = /Mobile|Android|iPad|iPhone/i.test(navigator.userAgent) ||
   (navigator.userAgent.includes("Mac") && navigator.maxTouchPoints > 1);
+const isTouchDevice = matchMedia("(pointer: coarse)").matches || ("ontouchstart" in window) || navigator.maxTouchPoints > 0;
+const isPhoneLike = isMobileUA && isTouchDevice;
 const isIPhone = /iPhone|iPod/i.test(navigator.userAgent);
 const isStandalone = window.matchMedia?.("(display-mode: fullscreen), (display-mode: standalone)").matches ||
   window.navigator.standalone === true;
 
 if (isIPhone && !isStandalone && iosHint) iosHint.hidden = false;
+
+function setStatusText(msg) {
+  if (bootMessage) bootMessage.textContent = msg;
+  if (rotateStatus) rotateStatus.textContent = msg;
+}
+
+// ---------------- Strict 16:9 Stage + Forced Mobile Landscape ----------------
+let lastValidStageW = 1280;
+let lastValidStageH = 720;
+let lastDispatchedW = 0;
+let lastDispatchedH = 0;
+let resizeSyncTimer = 0;
+let landscapeResolvers = [];
+
+function isPortraitLocked() {
+  if (!isPhoneLike) return false;
+  const vw = window.visualViewport?.width || window.innerWidth || 0;
+  const vh = window.visualViewport?.height || window.innerHeight || 0;
+  return vh > vw;
+}
+
+function measureStage16x9() {
+  if (isPortraitLocked()) {
+    return [lastValidStageW, lastValidStageH];
+  }
+  const rect = stageEl?.getBoundingClientRect();
+  let w = rect ? Math.round(rect.width) : 0;
+  let h = rect ? Math.round(rect.height) : 0;
+  if (w < 16 || h < 9) {
+    const vw = window.visualViewport?.width || window.innerWidth || 1280;
+    const vh = window.visualViewport?.height || window.innerHeight || 720;
+    w = Math.round(Math.min(vw, vh * 16 / 9));
+    h = Math.round(w * 9 / 16);
+  }
+  // Enforce exact 16:9 even against subpixel rounding
+  const exactH = Math.max(9, Math.round(w * 9 / 16));
+  if (Math.abs(h - exactH) <= 2) h = exactH;
+  lastValidStageW = w;
+  lastValidStageH = h;
+  return [w, h];
+}
+
+window.__tbStageW = () => measureStage16x9()[0];
+window.__tbStageH = () => measureStage16x9()[1];
+window.__tbBlockResize = () => {
+  if (isPortraitLocked()) return true;
+  const [w, h] = measureStage16x9();
+  // Suppress micro-jitter resizes (e.g. Safari URL bar +/- 1-2px)
+  if (lastDispatchedW && Math.abs(w - lastDispatchedW) < 4 && Math.abs(h - lastDispatchedH) < 4) {
+    return false;
+  }
+  lastDispatchedW = w;
+  lastDispatchedH = h;
+  return false;
+};
+
+function dispatchStageResize(force = false) {
+  if (isPortraitLocked()) return;
+  const [w, h] = measureStage16x9();
+  if (!force && lastDispatchedW && Math.abs(w - lastDispatchedW) < 4 && Math.abs(h - lastDispatchedH) < 4) {
+    return;
+  }
+  lastDispatchedW = w;
+  lastDispatchedH = h;
+  window.dispatchEvent(new Event("resize"));
+}
+
+function scheduleStageResize(force = false, delayMs = 180) {
+  if (resizeSyncTimer) clearTimeout(resizeSyncTimer);
+  resizeSyncTimer = setTimeout(() => {
+    resizeSyncTimer = 0;
+    dispatchStageResize(force);
+  }, delayMs);
+}
+
+function syncOrientation() {
+  const blocked = isPortraitLocked();
+  if (rotateOverlay) rotateOverlay.hidden = !blocked;
+  if (!blocked) {
+    measureStage16x9();
+    if (landscapeResolvers.length) {
+      const list = landscapeResolvers.splice(0);
+      for (const fn of list) fn();
+    }
+    scheduleStageResize(false, 160);
+  }
+}
+
+function waitForLandscape() {
+  syncOrientation();
+  if (!isPortraitLocked()) return Promise.resolve();
+  return new Promise(resolve => landscapeResolvers.push(resolve));
+}
 
 // ---------------- Fullscreen ----------------
 function canFullscreen() {
@@ -41,23 +139,47 @@ function canFullscreen() {
 function inFullscreen() {
   return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
 }
+function tryLockLandscape() {
+  try {
+    const l = screen.orientation?.lock?.("landscape");
+    if (l?.catch) l.catch(() => {});
+  } catch {}
+}
 function requestFS() {
   const el = document.documentElement;
   const req = el.requestFullscreen || el.webkitRequestFullscreen;
-  if (!req) return;
-  try { const p = req.call(el, { navigationUI: "hide" }); if (p?.catch) p.catch(() => {}); } catch {}
-  try { const l = screen.orientation?.lock?.("landscape"); if (l?.catch) l.catch(() => {}); } catch {}
+  if (req) {
+    try { const p = req.call(el, { navigationUI: "hide" }); if (p?.catch) p.catch(() => {}); } catch {}
+  }
+  tryLockLandscape();
 }
 function syncFSButton() {
   if (fsBtn) fsBtn.hidden = !canFullscreen() || inFullscreen();
 }
 fsBtn?.addEventListener("click", () => { requestFS(); syncFSButton(); });
-document.addEventListener("fullscreenchange", syncFSButton);
-document.addEventListener("webkitfullscreenchange", syncFSButton);
+document.addEventListener("fullscreenchange", () => { syncFSButton(); scheduleStageResize(true, 120); });
+document.addEventListener("webkitfullscreenchange", () => { syncFSButton(); scheduleStageResize(true, 120); });
 syncFSButton();
 
-window.visualViewport?.addEventListener("resize", () => window.dispatchEvent(new Event("resize")));
-window.addEventListener("orientationchange", () => setTimeout(() => window.dispatchEvent(new Event("resize")), 150));
+// Try landscape lock on first mobile gesture (works on Android Chrome / PWA)
+if (isPhoneLike) {
+  window.addEventListener("pointerdown", tryLockLandscape, { passive: true, once: true });
+}
+
+window.visualViewport?.addEventListener("resize", () => syncOrientation());
+window.addEventListener("orientationchange", () => setTimeout(syncOrientation, 150));
+window.addEventListener("resize", () => {
+  const blocked = isPortraitLocked();
+  if (rotateOverlay) rotateOverlay.hidden = !blocked;
+  if (!blocked) {
+    measureStage16x9();
+    if (landscapeResolvers.length) {
+      const list = landscapeResolvers.splice(0);
+      for (const fn of list) fn();
+    }
+  }
+});
+syncOrientation();
 
 // Auto-resume WebAudio context on first user gesture (needed because there is no Play button gate!)
 function unlockAudio() {
@@ -233,10 +355,14 @@ function loadScript(url) {
 function installDelivery() {
   window.tinyMobile = matchMedia("(pointer: coarse)").matches || /iPhone|iPad|Android/i.test(navigator.userAgent);
   window.tinyDPR = ratio => {
-    if (window.tinyMobile) return Math.min(1.35, ratio);
-    const w = Math.max(1, window.innerWidth || 1280);
-    const h = Math.max(1, window.innerHeight || 720);
-    const nativeCap = Math.max(1920 / w, 1080 / h);
+    const [w, h] = measureStage16x9();
+    if (window.tinyMobile) {
+      // Keep at least 720p backing buffer so narrow Cyrillic fonts stay crisp on phones (e.g. iPhone landscape Safari 551x310 @ 3x -> 1280x720)
+      const min720 = Math.max(1280 / Math.max(1, w), 720 / Math.max(1, h));
+      const max900 = Math.max(1600 / Math.max(1, w), 900 / Math.max(1, h));
+      return Math.max(1, Math.min(2.5, ratio, max900, Math.max(1.5, min720)));
+    }
+    const nativeCap = Math.max(1920 / Math.max(1, w), 1080 / Math.max(1, h));
     return Math.max(1, Math.min(2, ratio, nativeCap));
   };
   const files = new Map(), loaded = [];
@@ -390,7 +516,7 @@ async function launchImmediately() {
   installDelivery();
 
   // Start SW registration, WASM streaming compile (.gz -> DecompressionStream), and snapshot check IN PARALLEL!
-  bootMessage.textContent = "Загрузка движка…";
+  setStatusText("Загрузка движка…");
   const swReadyP = controlPage();
   const wasmPromise = hfCompileWasmGz(hfUrl("renpy.wasm.gz"), { cacheName: CACHE_NAME, priority: "high" });
   wasmPromise.catch(() => {});
@@ -402,7 +528,7 @@ async function launchImmediately() {
   let job;
   if (snap) {
     diagnostics.mode = "snapshot:" + snap.cls;
-    bootMessage.textContent = "Загрузка снапшота…";
+    setStatusText("Загрузка снапшота…");
     const sMeta = hfFetchGzJson(hfUrl(snap.base + ".json.gz"), { cacheName: CACHE_NAME, priority: "high" });
     const sFs = hfFetchGzResponse(hfUrl(snap.base + ".fs.gz"), "application/octet-stream", { cacheName: CACHE_NAME, priority: "high" })
       .then(r => r.arrayBuffer());
@@ -436,7 +562,7 @@ async function launchImmediately() {
           const pct = Math.min(99, Math.floor((off * 100) / meta.memSize));
           if (pct >= lastPct + 5) {
             lastPct = pct;
-            bootMessage.textContent = `Загрузка… ${pct}%`;
+            setStatusText(`Загрузка… ${pct}%`);
           }
         }
         if (off !== meta.memSize) throw new Error(`snapshot memory truncated: ${off} vs ${meta.memSize}`);
@@ -461,6 +587,10 @@ async function launchImmediately() {
       } catch (e) {
         return window.snapFallback(String(e));
       }
+      // On phones, hold presentation until landscape so SDL3 never initializes into a vertical viewport
+      setStatusText("Готово к запуску");
+      await waitForLandscape();
+      measureStage16x9();
       window.snapNow = meta.now - performance.now();
       if (typeof Module !== "undefined" && !Module.SDL3) {
         Module.SDL3 = { JSVarToCPtr: v => v, CPtrToHeap32Index: ptr => ptr >>> 2 };
@@ -480,6 +610,9 @@ async function launchImmediately() {
       Asyncify.state = Asyncify.State.Rewinding;
       _asyncify_start_rewind(meta.cd);
       Asyncify.doRewind(meta.cd);
+      // Force SDL3 to adopt the exact 16:9 stage dimensions & sharp DPR right after snapshot rewind
+      requestAnimationFrame(() => requestAnimationFrame(() => dispatchStageResize(true)));
+      setTimeout(() => dispatchStageResize(true), 250);
     };
   } else {
     diagnostics.mode = "normal";
@@ -495,6 +628,7 @@ async function launchImmediately() {
       return nativeFetch.call(window, request, ...options);
     };
     job = { snap: null, wasm: wasmPromise };
+    await waitForLandscape();
   }
 
   window.Module = {
@@ -514,8 +648,8 @@ async function launchImmediately() {
   if (!snap) {
     bootOverlay.hidden = true;
   }
-  await loadScript(snap ? "./renpy-pre.snap.js" : "./renpy-pre.js");
-  await loadScript(snap ? "./renpy.snap.js" : "./renpy.js");
+  await loadScript(snap ? "./renpy-pre.snap.js?v=r4" : "./renpy-pre.js?v=r4");
+  await loadScript(snap ? "./renpy.snap.js?v=r4" : "./renpy.js?v=r4");
 }
 
 addEventListener("error", e => diagnostics.errors.push("ERR: " + (e.message || "unknown")));

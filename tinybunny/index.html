@@ -21,8 +21,26 @@
       overflow: hidden; overscroll-behavior: none; margin: 0; background: #000;
       -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
     }
-    #canvas, #overlayDiv { position: fixed; inset: 0; width: 100%; height: 100%; border: 0 none; }
-    #canvas { background: #000; touch-action: none; }
+    body {
+      display: grid; place-items: center;
+      --safe-x: calc(env(safe-area-inset-left) + env(safe-area-inset-right));
+      --safe-y: calc(env(safe-area-inset-top) + env(safe-area-inset-bottom));
+    }
+    #stage {
+      position: relative;
+      width: min(calc(100vw - var(--safe-x)), calc((100dvh - var(--safe-y)) * 16 / 9));
+      height: min(calc(100dvh - var(--safe-y)), calc((100vw - var(--safe-x)) * 9 / 16));
+      aspect-ratio: 16 / 9;
+      max-width: 100%;
+      max-height: 100%;
+      overflow: hidden;
+      background: #000;
+    }
+    #canvas, #overlayDiv {
+      position: absolute !important; inset: 0 !important;
+      width: 100% !important; height: 100% !important; border: 0 none;
+    }
+    #canvas { background: #000; touch-action: none; display: block; }
     .visible { visibility: visible; opacity: 1.0; transition: opacity .1s linear; }
     .hidden { visibility: hidden; opacity: 0; transition: visibility 0s .25s, opacity .25s linear; }
     #statusDiv, #inputDiv {
@@ -35,7 +53,26 @@
     #inputPrompt { color: #eee; font-size: 150%; margin: 1em 0; }
     #inputText { width: 100%; font-size: 175%; padding: 5px; background: inherit; color: #eee; }
     #ContextContainer { display: none !important; }
-    #presplash { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+    #presplash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+
+    #rotate-overlay {
+      position: fixed; inset: 0; z-index: 25; display: grid; place-items: center;
+      padding: 1.5rem; background: #050608; color: #f2f4f8; text-align: center;
+    }
+    #rotate-overlay[hidden] { display: none; }
+    .rotate-card { display: flex; flex-direction: column; align-items: center; gap: 14px; max-width: 300px; }
+    .rotate-icon {
+      width: 56px; height: 56px; color: #dce3f5;
+      animation: rotatePhone 2.2s ease-in-out infinite;
+    }
+    @keyframes rotatePhone {
+      0%, 20% { transform: rotate(0deg); }
+      55%, 80% { transform: rotate(-90deg); }
+      100% { transform: rotate(0deg); }
+    }
+    .rotate-title { margin: 0; font-size: 1.15rem; font-weight: 650; letter-spacing: -0.01em; }
+    .rotate-sub { margin: 0; font-size: 0.88rem; color: #9aa2b6; line-height: 1.4; }
+    #rotate-status { margin: 0; font-size: 0.82rem; color: #7e879c; min-height: 1.2em; }
 
     #boot-overlay {
       position: fixed; inset: 0; z-index: 20; display: grid; place-items: center;
@@ -91,9 +128,25 @@
   </style>
 </head>
 <body>
-  <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
-  <div id="overlayDiv"></div>
-  <div id="presplash"></div>
+  <div id="stage">
+    <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+    <div id="overlayDiv"></div>
+    <div id="presplash"></div>
+  </div>
+
+  <section id="rotate-overlay" hidden aria-live="polite">
+    <div class="rotate-card">
+      <svg class="rotate-icon" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="20" y="8" width="24" height="44" rx="4"/>
+        <line x1="29" y1="46" x2="35" y2="46"/>
+        <path d="M12 24a18 18 0 0 1 6-10"/>
+        <polyline points="14 10 18 14 13 16"/>
+      </svg>
+      <p class="rotate-title">Поверните телефон горизонтально</p>
+      <p class="rotate-sub">Tiny Bunny работает в горизонтальном 16:9 режиме, чтобы картинка и шрифты оставались чёткими</p>
+      <p id="rotate-status"></p>
+    </div>
+  </section>
 
   <section id="boot-overlay">
     <div>
@@ -142,6 +195,6 @@
   </div>
 
   <script src="./gpu.js"></script>
-  <script type="module" src="./boot.js?v=r3"></script>
+  <script type="module" src="./boot.js?v=r4"></script>
 </body>
 </html>
