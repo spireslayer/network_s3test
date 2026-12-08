@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+  <title>Milk inside a bag of milk (SOTA)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Milk">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://huggingface.co" crossorigin>
+  <link rel="preconnect" href="https://us.aws.cdn.hf.co" crossorigin>
+  <style>
+    html { background: #000; font-family: system-ui, -apple-system, sans-serif; }
+    body, html {
+      position: fixed; inset: 0; width: 100%; height: 100%; height: 100dvh;
+      overflow: hidden; overscroll-behavior: none; margin: 0; background: #000;
+      -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    }
+    body {
+      display: grid; place-items: center;
+      --safe-x: calc(env(safe-area-inset-left) + env(safe-area-inset-right));
+      --safe-y: calc(env(safe-area-inset-top) + env(safe-area-inset-bottom));
+    }
+    #stage {
+      position: relative;
+      width: min(calc(100vw - var(--safe-x)), calc((100dvh - var(--safe-y)) * 4 / 3));
+      height: min(calc(100dvh - var(--safe-y)), calc((100vw - var(--safe-x)) * 3 / 4));
+      aspect-ratio: 4 / 3;
+      max-width: 100%; max-height: 100%;
+      overflow: hidden; background: #000;
+    }
+    #canvas, #overlayDiv {
+      position: absolute !important; inset: 0 !important;
+      width: 100% !important; height: 100% !important; border: 0 none;
+    }
+    #canvas { background: #000; touch-action: none; display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+    .visible { visibility: visible; opacity: 1.0; transition: opacity .1s linear; }
+    .hidden { visibility: hidden; opacity: 0; transition: visibility 0s .25s, opacity .25s linear; pointer-events: none; }
+    #statusDiv { display: none !important; }
+    #ContextContainer { display: none !important; }
+    #presplash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+
+    /* Styled Milk retro input dialog (used for renpy.input on mobile & desktop) */
+    #inputDiv {
+      position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 40;
+      width: min(520px, calc(100vw - 24px)); padding: 16px 18px; box-sizing: border-box;
+      background: rgba(6, 0, 10, 0.96); border: 2px solid #7d128d; border-radius: 6px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.85);
+    }
+    #inputPrompt { color: #d87ce8; font-size: 16px; margin: 0 0 10px; line-height: 1.35; }
+    #inputForm { display: flex; gap: 8px; align-items: center; }
+    #inputText {
+      flex: 1; min-width: 0; font-size: 18px; padding: 9px 11px; box-sizing: border-box;
+      background: #0d0214; color: #f6e6fa; border: 1px solid #7d128d; border-radius: 4px; outline: none;
+    }
+    #inputText:focus { border-color: #c24fd4; }
+    #inputSubmit {
+      flex: 0 0 auto; min-height: 42px; padding: 0 16px; border-radius: 4px;
+      border: 1px solid #7d128d; background: #5d0120; color: #f8e4fb;
+      font: 600 15px/1 system-ui, sans-serif; cursor: pointer;
+    }
+    #inputSubmit:hover, #inputSubmit:active { background: #7d128d; }
+
+    #rotate-overlay {
+      position: fixed; inset: 0; z-index: 25; display: grid; place-items: center;
+      padding: 1.5rem; background: #050208; color: #f0dff5; text-align: center;
+    }
+    #rotate-overlay[hidden] { display: none; }
+    .rotate-card { display: flex; flex-direction: column; align-items: center; gap: 14px; max-width: 300px; }
+    .rotate-icon {
+      width: 56px; height: 56px; color: #b94cc9;
+      animation: rotatePhone 2.2s ease-in-out infinite;
+    }
+    @keyframes rotatePhone {
+      0%, 20% { transform: rotate(0deg); }
+      55%, 80% { transform: rotate(-90deg); }
+      100% { transform: rotate(0deg); }
+    }
+    .rotate-title { margin: 0; font-size: 1.15rem; font-weight: 650; }
+    .rotate-sub { margin: 0; font-size: 0.88rem; color: #a78cb0; line-height: 1.4; }
+    #rotate-status { margin: 0; font-size: 0.82rem; color: #8c5a99; min-height: 1.2em; }
+
+    #boot-overlay {
+      position: fixed; inset: 0; z-index: 20; display: grid; place-items: center;
+      padding: 1.25rem; background: #000; color: #d66ae8; text-align: center;
+      transition: opacity 220ms ease;
+    }
+    #boot-overlay[hidden] { display: none; }
+    #boot-overlay h1 { margin: 0; font-size: clamp(1.35rem, 4.5vw, 2.2rem); font-weight: 650; letter-spacing: 0.02em; }
+    #boot-message { color: #a479ae; font-size: 0.92rem; margin: 0.65rem 0 0; }
+    #boot-retry {
+      margin-top: 1rem; border-radius: 6px; border: 1px solid #7d128d; min-height: 40px; padding: 0.5rem 1.2rem;
+      color: #f8e4fb; background: #5d0120; font: inherit; font-weight: 600; cursor: pointer;
+    }
+    #ios-hint { font-size: 0.78rem; color: #7a4f84; margin-top: 0.9rem; }
+
+    .hud-btn {
+      position: fixed; z-index: 30; height: 34px; min-width: 34px; padding: 0 9px;
+      border-radius: 8px; border: 1px solid rgba(185,76,201,0.3);
+      background: rgba(10,4,14,0.62); color: rgba(242,224,248,0.88);
+      font: 600 15px/1 system-ui, -apple-system, sans-serif; cursor: pointer;
+      opacity: 0.48; transition: opacity .15s, border-color .15s; backdrop-filter: blur(5px);
+      display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
+    }
+    .hud-btn:hover, .hud-btn:active { opacity: 0.96; border-color: rgba(185,76,201,0.7); }
+    .hud-btn[hidden] { display: none; }
+    #home-btn { top: max(8px, env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left)); font-size: 14px; }
+    #hud-right {
+      position: fixed; top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right));
+      z-index: 30; display: flex; gap: 6px;
+    }
+    #hud-right .hud-btn { position: static; }
+
+    #diag-panel {
+      position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 42px); right: max(8px, env(safe-area-inset-right));
+      z-index: 35; width: min(360px, calc(100vw - 16px)); max-height: 74dvh; overflow: auto;
+      padding: 12px; border-radius: 10px; background: rgba(10, 4, 16, 0.94);
+      border: 1px solid rgba(185,76,201,0.36); color: #e8daf0;
+      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; backdrop-filter: blur(8px);
+    }
+    #diag-panel[hidden] { display: none; }
+    #diag-stats { margin: 0 0 10px; white-space: pre-wrap; word-break: break-word; }
+    .diag-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .diag-actions button {
+      border-radius: 6px; border: 1px solid rgba(185,76,201,0.4); background: rgba(125,18,141,0.18);
+      color: #f3e4fa; font: 600 12px/1 system-ui, sans-serif; padding: 7px 10px; cursor: pointer;
+    }
+    .diag-actions button:hover { background: rgba(125,18,141,0.38); }
+    #diag-json {
+      width: 100%; height: 150px; margin-top: 8px; padding: 6px; box-sizing: border-box;
+      border-radius: 6px; border: 1px solid rgba(185,76,201,0.28); background: #06020a;
+      color: #c8add4; font: 11px/1.35 ui-monospace, monospace; resize: vertical;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+    <div id="overlayDiv"></div>
+    <div id="presplash"></div>
+  </div>
+
+  <section id="rotate-overlay" hidden aria-live="polite">
+    <div class="rotate-card">
+      <svg class="rotate-icon" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="20" y="8" width="24" height="44" rx="4"/>
+        <line x1="29" y1="46" x2="35" y2="46"/>
+        <path d="M12 24a18 18 0 0 1 6-10"/>
+        <polyline points="14 10 18 14 13 16"/>
+      </svg>
+      <p class="rotate-title">Поверните телефон горизонтально</p>
+      <p class="rotate-sub">Горизонтальный 4:3 режим — максимальный размер кадра и чёткий пиксель-арт</p>
+      <p id="rotate-status"></p>
+    </div>
+  </section>
+
+  <section id="boot-overlay">
+    <div>
+      <h1>Milk inside a bag of milk</h1>
+      <p id="boot-message" role="status">Загрузка…</p>
+      <button id="boot-retry" type="button" hidden>Повторить</button>
+      <p id="ios-hint" hidden>Для полного экрана на iPhone: Поделиться → На экран «Домой»</p>
+    </div>
+  </section>
+
+  <a id="home-btn" class="hud-btn" href="../" title="К выбору игр" aria-label="К выбору игр">←</a>
+  <div id="hud-right">
+    <button id="fs-btn" class="hud-btn" type="button" aria-label="Fullscreen" title="Полный экран" hidden>&#x26F6;</button>
+    <button id="diag-btn" class="hud-btn" type="button" aria-label="Diagnostics" title="Диагностика">ⓘ</button>
+  </div>
+
+  <aside id="diag-panel" hidden>
+    <pre id="diag-stats"></pre>
+    <div class="diag-actions">
+      <button id="diag-copy" type="button">Copy JSON</button>
+      <button id="diag-close" type="button">Close</button>
+    </div>
+    <textarea id="diag-json" readonly hidden aria-label="Diagnostics JSON"></textarea>
+  </aside>
+
+  <div id="ContextContainer">
+    <a id="ContextButton">&#8801;</a><br>
+    <div id="ContextMenu" style="display: none;">
+      <input id="ID_SavegamesImport" type="file" onchange="onSavegamesImport(this)" accept="application/zip" style="display:none">
+    </div>
+  </div>
+
+  <div id="statusDiv" class="hidden">
+    <div id="statusTextDiv"></div>
+    <progress id="statusProgress" value="0" max="100"></progress>
+  </div>
+
+  <div id="inputDiv" class="hidden">
+    <div id="inputPrompt"></div>
+    <form id="inputForm">
+      <input id="inputText" type="text" autocomplete="off" autocapitalize="sentences">
+      <button id="inputSubmit" type="submit">OK</button>
+    </form>
+  </div>
+
+  <script src="./gpu.js"></script>
+  <script type="module" src="./boot.js?v=r1"></script>
+</body>
+</html>

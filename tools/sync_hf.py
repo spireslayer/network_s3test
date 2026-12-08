@@ -25,6 +25,7 @@ STP_SITE = Path("/Volumes/Untitled/.stp-audit3/sota/site")
 STP_DESK = Path("/Volumes/Untitled/.stp-audit3/play/dist-r2/bucket/objects")
 STP_MOB = Path("/Volumes/Untitled/.stp-audit3/play/dist-r2-mobile/bucket/objects")
 VA11_SITE = Path("/Volumes/Untitled/va11halla/sota/site")
+MILK_OUT = Path("/Volumes/Untitled/milk/sota_out")
 
 
 def link(src: Path, dst: Path):
@@ -169,16 +170,24 @@ def stage_va11halla(out: Path):
     return write_release_manifest(out, "va11halla", "va11-sota-r4")
 
 
+def stage_milk(out: Path):
+    for name in ("index.json.gz", "renpy.wasm.gz", "renpy.data.gz", "start.zip.gz", "stdlib-extra.zip"):
+        link(MILK_OUT / name, out / name)
+    link(MILK_OUT / "media" / "audio.bin", out / "media" / "audio.bin")
+    return write_release_manifest(out, "milk", "milk-sota-r1")
+
+
 STAGERS = {
     "tinybunny": stage_tinybunny,
     "slaytheprincess": stage_slaytheprincess,
     "va11halla": stage_va11halla,
+    "milk": stage_milk,
 }
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("target", choices=["all", "tinybunny", "slaytheprincess", "va11halla"])
+    ap.add_argument("target", choices=["all", "tinybunny", "slaytheprincess", "va11halla", "milk"])
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 

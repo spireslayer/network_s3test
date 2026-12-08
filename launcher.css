@@ -11,7 +11,7 @@ html, body {
 
 .hub {
   min-height: 100dvh;
-  max-width: 1040px;
+  max-width: 1180px;
   margin: 0 auto;
   padding: max(24px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
   display: flex;
@@ -40,9 +40,9 @@ html, body {
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: clamp(14px, 2.6vw, 26px);
-  align-items: start;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: clamp(14px, 2.2vw, 22px);
+  align-items: stretch;
 }
 
 .card {
@@ -118,7 +118,7 @@ html, body {
   color: #636a7c;
 }
 
-@media (max-width: 680px) {
+@media (max-width: 820px) {
   .hub {
     justify-content: flex-start;
     padding-top: max(22px, env(safe-area-inset-top));
@@ -127,12 +127,6 @@ html, body {
   .grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
-  }
-  .card:last-child {
-    grid-column: 1 / -1;
-    max-width: 240px;
-    width: 100%;
-    justify-self: center;
   }
   .meta { padding: 10px 11px 12px; }
 }

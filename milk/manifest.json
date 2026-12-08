@@ -1,0 +1,10 @@
+{
+  "name": "Milk inside a bag of milk",
+  "short_name": "Milk",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#000000",
+  "theme_color": "#000000"
+}
