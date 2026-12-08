@@ -1,0 +1,9 @@
+{
+  "name": "Milk outside a bag of milk outside a bag of milk",
+  "short_name": "Milk Outside",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#000000",
+  "theme_color": "#000000"
+}

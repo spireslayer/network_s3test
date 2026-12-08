@@ -1,0 +1,674 @@
+import {
+  getHfBase,
+  hfFetch,
+  hfFetchRange,
+  hfFetchGzResponse,
+  hfFetchGzJson,
+  hfCompileWasmGz,
+} from "../lib/hf-transport.js";
+
+const BUILD = "milkout-sota-r1";
+const CACHE_NAME = "milkout-sota-r1-hf";
+const params = new URLSearchParams(location.search);
+const HF_BASE = params.get("hf")
+  ? new URL(params.get("hf"), location.href).href
+  : getHfBase("milkoutside/");
+const scope = new URL("./", location.href);
+
+const stageEl = document.querySelector("#stage");
+const rotateOverlay = document.querySelector("#rotate-overlay");
+const rotateStatus = document.querySelector("#rotate-status");
+const bootOverlay = document.querySelector("#boot-overlay");
+const bootMessage = document.querySelector("#boot-message");
+const bootRetry = document.querySelector("#boot-retry");
+const cutsceneLayer = document.querySelector("#cutscene-layer");
+const cutsceneVideo = document.querySelector("#cutscene-video");
+const cutsceneTap = document.querySelector("#cutscene-tap");
+const fsBtn = document.querySelector("#fs-btn");
+const iosHint = document.querySelector("#ios-hint");
+const diagBtn = document.querySelector("#diag-btn");
+const diagPanel = document.querySelector("#diag-panel");
+const diagStats = document.querySelector("#diag-stats");
+const diagCopy = document.querySelector("#diag-copy");
+const diagClose = document.querySelector("#diag-close");
+const diagJson = document.querySelector("#diag-json");
+
+const isMobileUA = /Mobile|Android|iPad|iPhone/i.test(navigator.userAgent) ||
+  (navigator.userAgent.includes("Mac") && navigator.maxTouchPoints > 1);
+const isTouchDevice = matchMedia("(pointer: coarse)").matches || ("ontouchstart" in window) || navigator.maxTouchPoints > 0;
+const isPhoneLike = isMobileUA && isTouchDevice;
+const isIPhone = /iPhone|iPod/i.test(navigator.userAgent);
+const isStandalone = window.matchMedia?.("(display-mode: fullscreen), (display-mode: standalone)").matches ||
+  window.navigator.standalone === true;
+
+if (isIPhone && !isStandalone && iosHint) iosHint.hidden = false;
+
+function setStatusText(msg) {
+  if (bootMessage) bootMessage.textContent = msg;
+  if (rotateStatus) rotateStatus.textContent = msg;
+}
+
+// ---------------- Strict 16:9 Stage + Forced Mobile Landscape ----------------
+let lastValidStageW = 1280;
+let lastValidStageH = 720;
+let lastDispatchedW = 0;
+let lastDispatchedH = 0;
+let resizeSyncTimer = 0;
+let landscapeResolvers = [];
+
+function isPortraitLocked() {
+  if (!isPhoneLike) return false;
+  const vw = window.visualViewport?.width || window.innerWidth || 0;
+  const vh = window.visualViewport?.height || window.innerHeight || 0;
+  return vh > vw;
+}
+
+function measureStage16x9() {
+  if (isPortraitLocked()) return [lastValidStageW, lastValidStageH];
+  const rect = stageEl?.getBoundingClientRect();
+  let w = rect ? Math.round(rect.width) : 0;
+  let h = rect ? Math.round(rect.height) : 0;
+  if (w < 16 || h < 9) {
+    const vw = window.visualViewport?.width || window.innerWidth || 1280;
+    const vh = window.visualViewport?.height || window.innerHeight || 720;
+    w = Math.round(Math.min(vw, vh * 16 / 9));
+    h = Math.round(w * 9 / 16);
+  }
+  const exactH = Math.max(9, Math.round(w * 9 / 16));
+  if (Math.abs(h - exactH) <= 2) h = exactH;
+  lastValidStageW = w;
+  lastValidStageH = h;
+  return [w, h];
+}
+
+window.__milkoutStageW = () => measureStage16x9()[0];
+window.__milkoutStageH = () => measureStage16x9()[1];
+window.__milkoutBlockResize = () => isPortraitLocked();
+
+function dispatchStageResize(force = false) {
+  if (isPortraitLocked()) return;
+  const [w, h] = measureStage16x9();
+  if (!force && lastDispatchedW && Math.abs(w - lastDispatchedW) < 4 && Math.abs(h - lastDispatchedH) < 4) return;
+  lastDispatchedW = w;
+  lastDispatchedH = h;
+  window.dispatchEvent(new Event("resize"));
+}
+
+function scheduleStageResize(force = false, delayMs = 160) {
+  if (resizeSyncTimer) clearTimeout(resizeSyncTimer);
+  resizeSyncTimer = setTimeout(() => {
+    resizeSyncTimer = 0;
+    dispatchStageResize(force);
+  }, delayMs);
+}
+
+function syncOrientation() {
+  const blocked = isPortraitLocked();
+  if (rotateOverlay) rotateOverlay.hidden = !blocked;
+  if (!blocked) {
+    measureStage16x9();
+    if (landscapeResolvers.length) {
+      const list = landscapeResolvers.splice(0);
+      for (const fn of list) fn();
+    }
+    scheduleStageResize(false, 160);
+  }
+}
+
+function waitForLandscape() {
+  syncOrientation();
+  if (!isPortraitLocked()) return Promise.resolve();
+  return new Promise(resolve => landscapeResolvers.push(resolve));
+}
+
+// ---------------- Fullscreen ----------------
+function canFullscreen() {
+  return Boolean(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+}
+function inFullscreen() {
+  return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+}
+function tryLockLandscape() {
+  try { const l = screen.orientation?.lock?.("landscape"); if (l?.catch) l.catch(() => {}); } catch {}
+}
+function requestFS() {
+  const el = document.documentElement;
+  const req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (req) {
+    try { const p = req.call(el, { navigationUI: "hide" }); if (p?.catch) p.catch(() => {}); } catch {}
+  }
+  tryLockLandscape();
+}
+function syncFSButton() {
+  if (fsBtn) fsBtn.hidden = !canFullscreen() || inFullscreen();
+}
+fsBtn?.addEventListener("click", () => { requestFS(); syncFSButton(); });
+document.addEventListener("fullscreenchange", () => { syncFSButton(); scheduleStageResize(true, 120); });
+document.addEventListener("webkitfullscreenchange", () => { syncFSButton(); scheduleStageResize(true, 120); });
+syncFSButton();
+
+if (isPhoneLike) {
+  window.addEventListener("pointerdown", tryLockLandscape, { passive: true, once: true });
+}
+window.visualViewport?.addEventListener("resize", () => syncOrientation());
+window.addEventListener("orientationchange", () => setTimeout(syncOrientation, 150));
+window.addEventListener("resize", () => {
+  const blocked = isPortraitLocked();
+  if (rotateOverlay) rotateOverlay.hidden = !blocked;
+  if (!blocked) {
+    measureStage16x9();
+    if (landscapeResolvers.length) {
+      const list = landscapeResolvers.splice(0);
+      for (const fn of list) fn();
+    }
+  }
+});
+syncOrientation();
+
+// Auto-resume WebAudio + bless persistent <video> element for unmuted iOS Safari playback on first gesture
+let videoBlessed = false;
+function unlockAudioAndVideo() {
+  try {
+    const ctxs = [];
+    if (window.SDL?.audioContext) ctxs.push(window.SDL.audioContext);
+    if (window.Module?.SDL2?.audioContext) ctxs.push(window.Module.SDL2.audioContext);
+    if (window.AL?.currentCtx?.audioCtx) ctxs.push(window.AL.currentCtx.audioCtx);
+    for (const c of ctxs) {
+      if (c && c.state === "suspended") c.resume().catch(() => {});
+    }
+  } catch {}
+  if (!videoBlessed && cutsceneVideo && cutsceneLayer?.hidden) {
+    videoBlessed = true;
+    try {
+      cutsceneVideo.muted = true;
+      const p = cutsceneVideo.play();
+      if (p?.then) p.then(() => { cutsceneVideo.pause(); cutsceneVideo.muted = false; }).catch(() => { cutsceneVideo.muted = false; });
+      else { cutsceneVideo.pause(); cutsceneVideo.muted = false; }
+    } catch { cutsceneVideo.muted = false; }
+  }
+}
+window.addEventListener("pointerdown", unlockAudioAndVideo, { passive: true });
+window.addEventListener("keydown", unlockAudioAndVideo, { passive: true });
+
+// ---------------- Diagnostics HUD ----------------
+const diagnostics = {
+  session: "milkout-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7),
+  build: BUILD,
+  hfBase: HF_BASE,
+  boot: performance.now(),
+  mode: "stream-sota",
+  currentLabel: "boot",
+  artPack: "pending",
+  video: "idle",
+  labels: [],
+  downloads: [],
+  errors: [],
+  marks: [],
+  wasmPeak: 0,
+  gpuPeak: 0,
+  jsPeak: 0,
+  netReqs: 0,
+  netBytes: 0,
+  notice: "",
+};
+window.milkoutDiagnostics = diagnostics;
+
+function mark(name) {
+  diagnostics.marks.push([name, Math.round(performance.now() - diagnostics.boot), window.HEAPU8?.byteLength || 0]);
+}
+
+function sampleMem() {
+  const wasm = window.HEAPU8?.byteLength || 0;
+  const gpu = window.playTextureMemory?.() || 0;
+  const js = performance.memory?.usedJSHeapSize || 0;
+  if (wasm > diagnostics.wasmPeak) diagnostics.wasmPeak = wasm;
+  if (gpu > diagnostics.gpuPeak) diagnostics.gpuPeak = gpu;
+  if (js > diagnostics.jsPeak) diagnostics.jsPeak = js;
+  return { wasm, gpu, js };
+}
+
+function buildSnapshot() {
+  const mem = sampleMem();
+  const marksObj = {};
+  for (const [k, ms] of diagnostics.marks) marksObj[k] ??= ms;
+  return {
+    session: diagnostics.session,
+    build: diagnostics.build,
+    mode: diagnostics.mode,
+    hfBase: diagnostics.hfBase,
+    browser: navigator.userAgent.slice(0, 180),
+    viewport: [innerWidth, innerHeight, devicePixelRatio],
+    scene: diagnostics.currentLabel,
+    artPack: diagnostics.artPack,
+    video: diagnostics.video,
+    marks: marksObj,
+    memory: {
+      wasmMB: +(mem.wasm / 1048576).toFixed(1),
+      wasmPeakMB: +(diagnostics.wasmPeak / 1048576).toFixed(1),
+      gpuTrackedMB: +(mem.gpu / 1048576).toFixed(1),
+      gpuPeakMB: +(diagnostics.gpuPeak / 1048576).toFixed(1),
+      jsUsedMB: +(mem.js / 1048576).toFixed(1),
+    },
+    network: {
+      requests: diagnostics.netReqs,
+      bytesMB: +(diagnostics.netBytes / 1048576).toFixed(2),
+    },
+    labels: diagnostics.labels.slice(-40),
+    recentDownloads: diagnostics.downloads.slice(-30),
+    errors: diagnostics.errors.slice(-24),
+  };
+}
+window.milkoutReadLog = buildSnapshot;
+
+function renderDiag() {
+  const s = buildSnapshot();
+  diagStats.textContent = [
+    `Build:  ${s.build} (${s.mode})`,
+    `Scene:  ${s.scene} · art: ${s.artPack} · vid: ${s.video}`,
+    `Marks:  wasm ${s.marks.wasm_instantiated ?? "–"}ms · ready ${s.marks.ready ?? "–"}ms`,
+    `WASM:   ${s.memory.wasmMB} MiB (peak ${s.memory.wasmPeakMB})`,
+    `GPU:    ${s.memory.gpuTrackedMB} MiB (peak ${s.memory.gpuPeakMB})`,
+    `JS:     ${s.memory.jsUsedMB} MiB`,
+    `Net:    ${s.network.requests} req · ${s.network.bytesMB} MiB · errors ${s.errors.length}`,
+    diagnostics.notice,
+  ].filter(Boolean).join("\n");
+}
+
+function toggleDiag() {
+  diagPanel.hidden = !diagPanel.hidden;
+  if (!diagPanel.hidden) renderDiag();
+}
+diagBtn?.addEventListener("click", toggleDiag);
+diagClose?.addEventListener("click", toggleDiag);
+diagCopy?.addEventListener("click", async () => {
+  const text = JSON.stringify(buildSnapshot(), null, 2);
+  diagJson.value = text;
+  diagJson.hidden = false;
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; }
+  catch { diagJson.select(); try { ok = document.execCommand("copy"); } catch {} }
+  diagnostics.notice = ok ? "Copied JSON" : "Select JSON below";
+  renderDiag();
+});
+addEventListener("keydown", e => {
+  if (e.code === "Backslash" || e.code === "F12") { e.preventDefault(); toggleDiag(); }
+}, true);
+setInterval(() => {
+  sampleMem();
+  if (!diagPanel.hidden) renderDiag();
+}, 750);
+
+function failBoot(error) {
+  diagnostics.errors.push(String(error));
+  setStatusText(String(error));
+  if (bootRetry) bootRetry.hidden = false;
+  if (bootOverlay) bootOverlay.hidden = false;
+}
+window.tinyStartError = failBoot;
+bootRetry?.addEventListener("click", () => location.reload());
+
+const hfUrl = name => new URL(name, HF_BASE).href;
+let directCatalog = null;
+function getCatalog() {
+  if (!directCatalog) {
+    directCatalog = hfFetchGzJson(hfUrl("index.json.gz"), { cacheName: CACHE_NAME, priority: "high" });
+  }
+  return directCatalog;
+}
+
+function loadScript(url) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = url;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("Could not load " + url));
+    document.head.append(script);
+  });
+}
+
+// ---------------- Native Hardware HTML5 <video> Cutscene Bridge ----------------
+let movieState = "done";
+let movieStartedAt = 0;
+let movieCleanup = null;
+
+function finishMovie(state) {
+  if (movieCleanup) {
+    movieCleanup();
+    movieCleanup = null;
+  }
+  movieState = state;
+  diagnostics.video = state;
+  if (cutsceneTap) cutsceneTap.hidden = true;
+  if (cutsceneLayer) cutsceneLayer.hidden = true;
+  if (cutsceneVideo) {
+    try { cutsceneVideo.pause(); } catch {}
+    cutsceneVideo.removeAttribute("src");
+    try { cutsceneVideo.load(); } catch {}
+  }
+}
+
+window.milkoutMovieState = () => movieState;
+window.milkoutPlayMovie = (hfRelPath, volume = 0.8, loops = 0) => {
+  finishMovie("playing");
+  movieState = "playing";
+  movieStartedAt = performance.now();
+  diagnostics.video = "playing:" + hfRelPath;
+  mark("video_" + hfRelPath.split("/").pop());
+
+  if (!cutsceneLayer || !cutsceneVideo) {
+    finishMovie("done");
+    return;
+  }
+
+  const url = hfUrl(hfRelPath);
+  let remainingLoops = Math.max(0, Number(loops) || 0);
+  cutsceneVideo.muted = false;
+  cutsceneVideo.volume = Math.max(0, Math.min(1, Number(volume) || 0));
+  cutsceneVideo.loop = false;
+  cutsceneVideo.src = url;
+  cutsceneLayer.hidden = false;
+  if (cutsceneTap) cutsceneTap.hidden = true;
+
+  const onEnded = () => {
+    if (remainingLoops > 0) {
+      remainingLoops--;
+      cutsceneVideo.currentTime = 0;
+      cutsceneVideo.play().catch(() => finishMovie("done"));
+      return;
+    }
+    finishMovie("done");
+  };
+  const onError = () => {
+    diagnostics.errors.push("VIDEO_ERR: " + hfRelPath);
+    finishMovie("done");
+  };
+  const onSkipPointer = e => {
+    if (e.target === cutsceneTap || cutsceneTap?.contains(e.target)) return;
+    if (performance.now() - movieStartedAt < 400) return;
+    e.preventDefault();
+    e.stopPropagation();
+    finishMovie("skipped");
+  };
+  const onSkipKey = e => {
+    if (performance.now() - movieStartedAt < 400) return;
+    if (e.code === "Escape" || e.code === "Space" || e.code === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      finishMovie("skipped");
+    }
+  };
+  const onTapPlay = e => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (cutsceneTap) cutsceneTap.hidden = true;
+    cutsceneVideo.muted = false;
+    movieStartedAt = performance.now();
+    cutsceneVideo.play().catch(() => finishMovie("done"));
+  };
+
+  cutsceneVideo.addEventListener("ended", onEnded);
+  cutsceneVideo.addEventListener("error", onError);
+  cutsceneLayer.addEventListener("pointerdown", onSkipPointer, true);
+  window.addEventListener("keydown", onSkipKey, true);
+  cutsceneTap?.addEventListener("click", onTapPlay);
+
+  movieCleanup = () => {
+    cutsceneVideo.removeEventListener("ended", onEnded);
+    cutsceneVideo.removeEventListener("error", onError);
+    cutsceneLayer.removeEventListener("pointerdown", onSkipPointer, true);
+    window.removeEventListener("keydown", onSkipKey, true);
+    cutsceneTap?.removeEventListener("click", onTapPlay);
+  };
+
+  const p = cutsceneVideo.play();
+  if (p?.catch) {
+    p.catch(() => {
+      // Autoplay blocked -> show crisp tap-to-play overlay so user can watch with sound
+      if (movieState === "playing" && cutsceneTap) cutsceneTap.hidden = false;
+    });
+  }
+};
+
+// ---------------- Single-Shot Background Art Pack (4.55 MiB -> Permanent MEMFS) ----------------
+let artBulkStarted = false;
+async function startBackgroundArtUnpack() {
+  if (artBulkStarted) return;
+  artBulkStarted = true;
+  diagnostics.artPack = "loading";
+  const t0 = performance.now();
+  try {
+    const idx = await getCatalog();
+    const url = hfUrl("media/art.bin");
+    const cacheKey = new URL("__milkout_art_bin__", scope).href;
+    let cache = null;
+    try { cache = await caches.open(CACHE_NAME); } catch {}
+    let buf = null;
+    let fromCache = false;
+    if (cache) {
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        buf = new Uint8Array(await hit.arrayBuffer());
+        fromCache = true;
+      }
+    }
+    if (!buf) {
+      const resp = await hfFetch(url, { priority: "low", signal: AbortSignal.timeout(45000) });
+      if (!resp.ok) throw new Error("art.bin HTTP " + resp.status);
+      buf = new Uint8Array(await resp.arrayBuffer());
+      diagnostics.netReqs++;
+      diagnostics.netBytes += buf.byteLength;
+      if (cache) {
+        cache.put(cacheKey, new Response(buf, { headers: { "Content-Type": "application/octet-stream" } })).catch(() => {});
+      }
+    }
+    // Wait until Emscripten FS is mounted
+    while (typeof FS === "undefined") {
+      await new Promise(r => setTimeout(r, 30));
+    }
+    const createdDirs = new Set();
+    let count = 0;
+    for (const [rel, entry] of Object.entries(idx.files)) {
+      if (entry[0] !== "media/art.bin") continue;
+      const full = "/game/" + rel;
+      if (FS.analyzePath(full).exists) { count++; continue; }
+      const dir = full.slice(0, full.lastIndexOf("/"));
+      if (!createdDirs.has(dir)) {
+        FS.mkdirTree(dir);
+        createdDirs.add(dir);
+      }
+      // Write a tight slice copy so the big ArrayBuffer can be GC'd after loop!
+      const slice = buf.slice(entry[1], entry[1] + entry[2]);
+      FS.writeFile(full, slice, { canOwn: true });
+      count++;
+    }
+    const ms = Math.round(performance.now() - t0);
+    diagnostics.artPack = `ready (${count} files, ${ms}ms${fromCache ? ", cache" : ""})`;
+    diagnostics.downloads.push(["media/art.bin", 200, ms, buf.byteLength, fromCache ? "cache" : "bulk"]);
+    mark("art_ready");
+  } catch (err) {
+    diagnostics.artPack = "range-fallback";
+    diagnostics.errors.push("ART_BULK: " + String(err));
+  }
+}
+
+// ---------------- Ren'Py Webloader Delivery Bridge ----------------
+function installDelivery() {
+  window.tinyMobile = isPhoneLike;
+  window.tinyDPR = ratio => {
+    const [w, h] = measureStage16x9();
+    // Native Milk Outside resolution is 1920x1080 (16:9): razor-sharp text & pixel art on mobile & desktop
+    const cap1080 = Math.max(1920 / Math.max(1, w), 1080 / Math.max(1, h));
+    if (isPhoneLike) {
+      const min720 = Math.max(1280 / Math.max(1, w), 720 / Math.max(1, h));
+      return Math.max(1, Math.min(2.5, ratio, cap1080, Math.max(1.6, min720)));
+    }
+    return Math.max(1, Math.min(2, ratio, cap1080));
+  };
+
+  const files = new Map(), loaded = [];
+  let active = 0;
+  const fsPath = name => "/game/" + name;
+
+  window.tinyVideoURL = path => hfUrl(path);
+  window.tinyAssetStatus = path => {
+    if (typeof FS !== "undefined" && FS.analyzePath(fsPath(path)).exists) return "ready";
+    const job = files.get(path);
+    return job ? (job.error ? "error" : "loading") : "missing";
+  };
+  window.tinyTakeLoaded = () => loaded.length ? JSON.stringify(loaded.splice(0)) : "";
+
+  async function fetchRangeCached(path) {
+    const idx = await getCatalog();
+    const entry = idx.files[path];
+    if (!entry) throw new Error("Asset not found: " + path);
+    const [shard, offset, length] = entry;
+    const end = offset + length - 1;
+    const cacheKey = new URL("__milkout_asset__/" + encodeURIComponent(path), scope).href;
+    const t0 = performance.now();
+    let cache = null;
+    try { cache = await caches.open(CACHE_NAME); } catch {}
+    if (cache) {
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        const data = new Uint8Array(await hit.arrayBuffer());
+        diagnostics.downloads.push([path, 200, Math.round(performance.now() - t0), data.byteLength, "cache"]);
+        return data;
+      }
+    }
+    const resp = await hfFetchRange(hfUrl(shard), offset, end, { signal: AbortSignal.timeout(25000) });
+    const data = new Uint8Array(await resp.arrayBuffer());
+    diagnostics.netReqs++;
+    diagnostics.netBytes += data.byteLength;
+    diagnostics.downloads.push([path, resp.status, Math.round(performance.now() - t0), data.byteLength]);
+    if (cache) {
+      cache.put(cacheKey, new Response(data, { headers: { "Content-Type": "application/octet-stream" } })).catch(() => {});
+    }
+    return data;
+  }
+
+  async function fetchAsset(job) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        let data;
+        if (job.kind === "stdlib") {
+          const resp = await hfFetch(hfUrl("stdlib-extra.zip"), { signal: AbortSignal.timeout(30000) });
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          data = new Uint8Array(await resp.arrayBuffer());
+          diagnostics.netReqs++;
+          diagnostics.netBytes += data.byteLength;
+        } else {
+          data = await fetchRangeCached(job.path);
+        }
+        const file = fsPath(job.path);
+        FS.mkdirTree(file.slice(0, file.lastIndexOf("/")));
+        FS.writeFile(file, data, { canOwn: true });
+        // Do NOT push images to loaded[] so webloader keeps all 4.55 MiB of gameplay WebPs permanently in MEMFS
+        if (job.kind !== "image") loaded.push(job.path);
+        return;
+      } catch (error) {
+        if (attempt === 1) throw error;
+        await new Promise(resolve => setTimeout(resolve, 180));
+      }
+    }
+  }
+
+  function runQueue() {
+    while (active < 4) {
+      const queued = [...files.values()].filter(job => !job.started && !job.error);
+      const job = queued.find(j => j.urgent) || queued[0];
+      if (!job) return;
+      active++;
+      job.started = true;
+      fetchAsset(job).then(() => files.delete(job.path), error => {
+        job.error = error;
+        diagnostics.errors.push(job.path + " " + error);
+      }).finally(() => {
+        active--;
+        runQueue();
+      });
+    }
+  }
+
+  window.tinyEnsure = (path, kind, urgent) => {
+    if (typeof FS !== "undefined" && FS.analyzePath(fsPath(path)).exists) return;
+    let job = files.get(path);
+    if (!job) {
+      job = { path, kind, urgent };
+      files.set(path, job);
+    }
+    if (urgent) job.urgent = true;
+    runQueue();
+  };
+  window.tinyLabel = name => {
+    diagnostics.currentLabel = String(name);
+    diagnostics.labels.push([name, Math.round(performance.now() - diagnostics.boot), window.HEAPU8?.byteLength || 0]);
+    if (bootOverlay && !bootOverlay.hidden) {
+      bootOverlay.hidden = true;
+      mark("ready");
+    }
+    startBackgroundArtUnpack();
+  };
+}
+
+async function launchImmediately() {
+  mark("boot_start");
+  installDelivery();
+  setStatusText("Загрузка движка и игры…");
+
+  // Download & decompress ALL 4 boot files in parallel from HF CDN + Cache Storage
+  const wasmP = hfCompileWasmGz(hfUrl("renpy.wasm.gz"), { cacheName: CACHE_NAME, priority: "high" });
+  const dataP = hfFetchGzResponse(hfUrl("renpy.data.gz"), "application/octet-stream", { cacheName: CACHE_NAME, priority: "high" });
+  const starterP = hfFetchGzResponse(hfUrl("start.zip.gz"), "application/zip", { cacheName: CACHE_NAME, priority: "high" });
+  const catalogP = getCatalog();
+  wasmP.catch(() => {}); dataP.catch(() => {}); starterP.catch(() => {}); catalogP.catch(() => {});
+
+  window.tinyStarter = starterP;
+
+  // Intercept renpy.data fetch from Emscripten's loadPackage so it reads our parallel decompressed stream
+  const dataUrl = new URL("./renpy.data", scope).href;
+  const nativeFetch = window.fetch;
+  window.fetch = function (request, ...options) {
+    const u = typeof request === "string" ? new URL(request, location.href).href : request?.url;
+    if (u === dataUrl) return dataP;
+    return nativeFetch.call(window, request, ...options);
+  };
+
+  // Hold launch until landscape on phones (while downloads finish in parallel)
+  await waitForLandscape();
+  measureStage16x9();
+
+  window.Module = {
+    locateFile: filename => new URL(filename, scope).href,
+    instantiateWasm(imports, receive) {
+      wasmP.then(async code => {
+        mark("wasm_compiled");
+        const inst = await WebAssembly.instantiate(code, imports);
+        mark("wasm_instantiated");
+        receive(inst, code);
+      }).catch(failBoot);
+      return {};
+    },
+    onExit(status) {
+      if (status === 0) location.href = "../";
+    },
+    onAbort: failBoot,
+  };
+
+  await loadScript("./renpy-pre.js?v=r1");
+
+  const origPresplashEnd = window.presplashEnd;
+  window.presplashEnd = () => {
+    origPresplashEnd?.();
+    if (bootOverlay) bootOverlay.hidden = true;
+    mark("ready");
+    startBackgroundArtUnpack();
+    requestAnimationFrame(() => dispatchStageResize(true));
+  };
+
+  await loadScript("./renpy.js?v=r1");
+}
+
+addEventListener("error", e => diagnostics.errors.push("ERR: " + (e.message || "unknown")));
+addEventListener("unhandledrejection", e => diagnostics.errors.push("REJ: " + String(e.reason)));
+
+launchImmediately().catch(failBoot);
