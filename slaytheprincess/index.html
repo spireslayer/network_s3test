@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Slay the Princess">
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://huggingface.co" crossorigin>
+<link rel="preconnect" href="https://us.aws.cdn.hf.co" crossorigin>
+<title>Slay the Princess — The Pristine Cut (SOTA)</title>
+<link rel="stylesheet" href="./play.css?v=r4">
+<style>
+  #home-btn {
+    position: fixed; top: max(10px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left));
+    z-index: 30; width: 34px; height: 34px; border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.5);
+    color: rgba(255,255,255,0.88); font: 600 14px/1 system-ui, sans-serif;
+    display: inline-flex; align-items: center; justify-content: center;
+    text-decoration: none; opacity: 0.45; transition: opacity .15s; backdrop-filter: blur(4px);
+  }
+  #home-btn:hover, #home-btn:active { opacity: 0.95; }
+</style>
+<script src="./config.js?v=r4"></script>
+<a id="home-btn" href="../" title="К выбору игр" aria-label="К выбору игр">←</a>
+<main id="stage">
+  <iframe id="engine" title="Slay the Princess game" allow="autoplay; fullscreen"></iframe>
+  <div id="menu">
+    <picture id="poster"><source media="(pointer:coarse)" srcset="./mobile/idle.webp"><img src="./desktop/idle.webp" alt="" fetchpriority="high"></picture>
+    <video id="menu-motion" muted loop playsinline preload="none" crossorigin="anonymous" hidden aria-hidden="true"></video>
+    <canvas id="menu-art" width="960" height="540"></canvas>
+    <nav id="buttons" aria-label="Game menu"></nav>
+    <button id="menu-sound" type="button" hidden>Enable music</button>
+    <p id="ios-fs-hint" hidden>Полный экран на iPhone: Поделиться → На экран «Домой»</p>
+  </div>
+  <section id="intro" hidden aria-label="Prologue">
+    <canvas id="intro-art" width="960" height="540"></canvas>
+    <button id="advance" type="button" aria-label="Next line"></button>
+    <div id="dialogue" aria-live="polite"></div>
+    <div id="choices" hidden></div>
+  </section>
+  <div id="shade"></div><div id="status" role="status"></div>
+  <section id="startup-error" hidden aria-labelledby="startup-error-message">
+    <p id="startup-error-message" role="alert"></p>
+    <button id="startup-retry" type="button">Retry</button>
+  </section>
+</main>
+<button type="button" id="fs-toggle" aria-label="Fullscreen" title="Fullscreen" hidden>&#x26F6;</button>
+<button type="button" id="diagnostics-toggle" aria-label="Diagnostics">ⓘ</button>
+<aside id="diagnostics" hidden>
+  <div id="stats"></div>
+  <div class="actions">
+    <button type="button" id="copy-log">Copy JSON</button>
+    <button type="button" id="close-log">Close</button>
+  </div>
+  <textarea id="log-text" aria-label="Diagnostic log" readonly hidden></textarea>
+</aside>
+<script type="module" src="./play.js?v=r4"></script>
+</html>

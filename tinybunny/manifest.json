@@ -1,0 +1,10 @@
+{
+  "name": "Tiny Bunny",
+  "short_name": "Tiny Bunny",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#000000",
+  "theme_color": "#000000"
+}

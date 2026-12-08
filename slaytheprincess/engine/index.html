@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en-us">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+  <title>Slay the Princess — SOTA Web Engine</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; background: #000; }
+    #canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; touch-action: none; background: #000; }
+    #presplash { visibility: hidden !important; position: absolute; inset: 0; }
+    #statusDiv, #ContextContainer, #ID_ContextContainer, #inputDiv { display: none !important; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex=-1></canvas>
+  <div id="presplash"></div>
+  <div id="ContextContainer"><a id="ContextButton">&#8801;</a><div id="ContextMenu"><input id="ID_SavegamesImport" type="file" style="display:none"></div></div>
+  <div id="statusDiv" class="hidden"><div id="statusTextDiv"></div><progress id="statusProgress" value="0" max="100"></progress></div>
+  <div id="inputDiv" class="hidden"><form id="inputForm"><div id="inputPrompt"></div><input id="inputText" type="text"></form></div>
+  <script src="./gpu.js"></script>
+  <script type="module" src="./engine.js?v=r4"></script>
+</body>
+</html>

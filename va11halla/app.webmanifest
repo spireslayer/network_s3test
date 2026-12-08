@@ -1,0 +1,9 @@
+{
+  "name": "VA-11 Hall-A",
+  "short_name": "VA-11 Hall-A",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#000000",
+  "theme_color": "#000000"
+}

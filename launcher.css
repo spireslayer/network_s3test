@@ -1,0 +1,138 @@
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  min-height: 100%;
+  min-height: 100dvh;
+  background: radial-gradient(120% 80% at 50% 0%, #151722 0%, #090a0e 60%, #050507 100%);
+  color: #eceef5;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.hub {
+  min-height: 100dvh;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: max(24px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 28px;
+}
+
+.hub-head {
+  text-align: center;
+}
+
+.hub-head h1 {
+  margin: 0;
+  font-size: clamp(1.65rem, 4vw, 2.35rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #f6f7fb;
+}
+
+.hub-sub {
+  margin: 8px 0 0;
+  font-size: 0.94rem;
+  color: #8f96a8;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(14px, 2.6vw, 26px);
+  align-items: start;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  text-decoration: none;
+  color: inherit;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+  transition: transform 180ms cubic-bezier(.2,.7,.2,1), border-color 180ms ease, box-shadow 220ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.card:hover, .card:focus-visible {
+  transform: translateY(-5px);
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  outline: none;
+}
+
+.card:active {
+  transform: translateY(-1px) scale(0.99);
+}
+
+.cover-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  background: #0d0e13;
+  overflow: hidden;
+}
+
+.cover-wrap picture,
+.cover-wrap img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.card[data-game="va11halla"] .cover-wrap img {
+  image-rendering: auto;
+}
+
+.meta {
+  padding: 13px 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.meta h2 {
+  margin: 0;
+  font-size: clamp(0.98rem, 1.8vw, 1.12rem);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: #f4f6fc;
+}
+
+.badge {
+  font-size: 0.76rem;
+  color: #8b93a7;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-foot {
+  text-align: center;
+  font-size: 0.78rem;
+  color: #636a7c;
+}
+
+@media (max-width: 680px) {
+  .hub {
+    justify-content: flex-start;
+    padding-top: max(22px, env(safe-area-inset-top));
+    gap: 20px;
+  }
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .card:last-child {
+    grid-column: 1 / -1;
+    max-width: 240px;
+    width: 100%;
+    justify-self: center;
+  }
+  .meta { padding: 10px 11px 12px; }
+}

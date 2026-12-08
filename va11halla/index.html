@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="./app.webmanifest">
+<link rel="preconnect" href="https://huggingface.co" crossorigin>
+<link rel="preconnect" href="https://us.aws.cdn.hf.co" crossorigin>
+<link rel="icon" href="data:,">
+<title>VA-11 Hall-A · SOTA</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100dvw; height: 100dvh; overflow: hidden;
+    background: #000; color: #eee; font: 15px/1.35 system-ui, -apple-system, sans-serif;
+    user-select: none; -webkit-user-select: none; touch-action: none;
+  }
+  body {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  #player {
+    width: 100%; height: 100%; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; position: relative;
+  }
+  #stage {
+    position: relative; overflow: hidden; overscroll-behavior: contain;
+    display: flex; align-items: center; justify-content: center;
+    max-width: 100%; max-height: 100%;
+  }
+  canvas {
+    display: block;
+    width: min(calc(100dvw - env(safe-area-inset-left) - env(safe-area-inset-right)), var(--canvas-width, 177.778dvh));
+    height: auto;
+    max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    image-rendering: pixelated; image-rendering: crisp-edges;
+    touch-action: none; cursor: none; outline: none;
+  }
+  @media (pointer: coarse) and (orientation: landscape) {
+    body { padding: 0; }
+    canvas { width: min(100dvw, var(--canvas-width, 177.778dvh)); max-height: 100dvh; }
+  }
+  #touch-view { display: none; }
+  @media (pointer: coarse) and (orientation: portrait) {
+    #player { justify-content: center; gap: 12px; }
+    #stage { width: 100dvw; }
+    canvas { width: 100dvw; max-height: none; }
+    #stage[data-view=recipes] canvas, #stage[data-view=mixer] canvas { width: 172dvw; max-width: none; }
+    #stage[data-view=mixer] canvas { margin-left: -72dvw; }
+    #touch-view { display: flex; justify-content: center; gap: 8px; width: 100%; padding: 0 12px; }
+    #touch-view button {
+      flex: 1; max-width: 130px; min-height: 44px; padding: 8px 10px;
+      color: #eee; background: #141122; border: 1px solid #594f75; border-radius: 6px;
+      font: 600 14px system-ui; cursor: pointer;
+    }
+    #touch-view button[aria-pressed=true] { border-color: #fee278; color: #fee278; background: #261e3b; }
+  }
+  [hidden] { display: none !important; }
+  #language {
+    position: absolute; left: 35.5%; top: 71%;
+    padding: .18em .55em; font-size: clamp(9px, 1.4dvw, 16px);
+    background: #070a13; color: #fee278; border: 1px solid currentColor; cursor: pointer;
+  }
+  #language:hover, #language:focus-visible { background: #292137; }
+  #home-btn {
+    position: fixed; top: max(8px, env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left));
+    z-index: 30; width: 34px; height: 34px; border-radius: 7px;
+    border: 1px solid rgba(255,255,255,.18); background: rgba(12, 10, 22, 0.55);
+    color: rgba(255,255,255,.82); font: 600 14px/1 system-ui; text-decoration: none;
+    display: inline-flex; align-items: center; justify-content: center; opacity: 0.48;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); transition: opacity .15s;
+  }
+  #home-btn:hover, #home-btn:active { opacity: 1; border-color: #fee278; color: #fee278; }
+  #hud-bar {
+    position: fixed; top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right));
+    display: flex; gap: 6px; z-index: 30;
+  }
+  #hud-bar button {
+    min-width: 34px; height: 34px; padding: 0 9px;
+    border-radius: 7px; border: 1px solid rgba(255,255,255,.18);
+    background: rgba(12, 10, 22, 0.55); color: rgba(255,255,255,.82);
+    font: 600 13px/1 system-ui; cursor: pointer; opacity: 0.52;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    transition: opacity .15s, background .15s, border-color .15s;
+  }
+  #hud-bar button:hover, #hud-bar button:focus-visible, #hud-bar button:active {
+    opacity: 1; background: rgba(28, 22, 48, 0.9); border-color: #fee278; color: #fee278;
+  }
+  #diag-panel {
+    position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 42px); right: max(8px, env(safe-area-inset-right));
+    z-index: 35; width: 290px; padding: 10px 12px; border-radius: 8px;
+    background: rgba(10, 8, 18, 0.9); border: 1px solid rgba(254, 226, 120, 0.35);
+    backdrop-filter: blur(8px); font: 12px/1.45 ui-monospace, SFMono-Regular, monospace;
+  }
+  #diag-body { margin: 0 0 8px; white-space: pre-wrap; color: #d8d4ec; }
+  #diag-copy {
+    width: 100%; padding: 5px 8px; border-radius: 5px;
+    background: #231b36; color: #fee278; border: 1px solid #6c5e8f;
+    font: 600 12px system-ui; cursor: pointer;
+  }
+  #launch {
+    position: fixed; inset: 0; display: grid; place-content: center; gap: 12px;
+    text-align: center; background: #000; z-index: 20;
+  }
+  #status { color: #b9b2d3; font-size: 14px; letter-spacing: .04em; }
+  #ios-hint, #save-warning {
+    position: fixed; bottom: max(12px, env(safe-area-inset-bottom)); left: 50%;
+    transform: translateX(-50%); z-index: 40; max-width: 92vw;
+    padding: 8px 14px; border-radius: 8px; font-size: 13px; text-align: center;
+    background: rgba(20, 16, 36, 0.92); color: #fee278; border: 1px solid rgba(254,226,120,.4);
+  }
+</style>
+</head>
+<body>
+<a id="home-btn" href="../" title="К выбору игр" aria-label="К выбору игр">←</a>
+<div id="hud-bar">
+  <button id="hud-lang" type="button" hidden title="Switch language">EN</button>
+  <button id="hud-fs" type="button" title="Fullscreen" aria-label="Fullscreen">⛶</button>
+  <button id="hud-diag" type="button" title="Performance & Memory" aria-label="Diagnostics">ⓘ</button>
+</div>
+<aside id="diag-panel" hidden>
+  <pre id="diag-body"></pre>
+  <button id="diag-copy" type="button">Copy JSON</button>
+</aside>
+<main id="player">
+  <div id="stage">
+    <canvas id="canvas" tabindex="0" aria-label="VA-11 Hall-A"></canvas>
+    <button id="language" type="button" hidden></button>
+  </div>
+  <nav id="touch-view" aria-label="Game view" hidden>
+    <button type="button" data-view="full" aria-pressed="true"></button>
+    <button type="button" data-view="recipes" aria-pressed="false"></button>
+    <button type="button" data-view="mixer" aria-pressed="false"></button>
+  </nav>
+</main>
+<section id="launch">
+  <div id="status" role="status">VA-11 Hall-A…</div>
+</section>
+<div id="ios-hint" role="status" hidden></div>
+<div id="save-warning" role="status" hidden></div>
+<script type="module" src="./player.js?v=r4-hf"></script>
+</body>
+</html>

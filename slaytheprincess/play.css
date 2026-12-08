@@ -1,0 +1,58 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;font:16px system-ui}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;background:#000}
+body{display:grid;place-items:center}
+[hidden]{display:none!important}
+#stage{position:relative;width:min(100vw,177.778vh);aspect-ratio:16/9;overflow:hidden}
+#engine,#menu,#intro,#shade,#poster,#poster img,#menu-motion,#menu-art,#intro-art,.intro-boil,#buttons{position:absolute;inset:0;width:100%;height:100%;border:0}
+#engine{opacity:0;pointer-events:none}
+#engine.active{opacity:1;pointer-events:auto}
+#poster img{object-fit:contain}
+#menu-art,#intro-art,.intro-boil{pointer-events:none}
+#buttons button{position:absolute;color:transparent;border:none;border-radius:3px;background:none;padding:0;cursor:pointer;touch-action:manipulation}
+#buttons button:disabled{cursor:default}
+#buttons button:focus-visible{outline:1px solid #eee}
+#menu-sound{position:absolute;bottom:3%;right:3%;color:#eee;background:#141010dd;border:1px solid #aaa;border-radius:4px;min-height:40px;padding:0 .8em;cursor:pointer}
+#shade{opacity:0;background:#000;transition:opacity .28s;pointer-events:none;z-index:4}
+#shade.darken{opacity:1}
+#intro{background:#000}
+#advance{position:absolute;inset:0;width:100%;height:100%;border:0;background:none;cursor:pointer;touch-action:manipulation}
+#dialogue{position:absolute;left:13%;right:13%;bottom:9%;text-align:center;pointer-events:none;white-space:pre-wrap;font:clamp(13px,2.1vw,28px) Georgia,serif;text-shadow:0 2px 3px #000,0 0 6px #000;color:white}
+#choices{position:absolute;inset:8% 9%;padding:4px;overflow:auto;display:grid;gap:4px}
+#choices button{background:#282323ee;color:white;border:1px solid #999;border-radius:3px;padding:.55em;cursor:pointer;font:clamp(11px,1.5vw,21px) Georgia,serif;touch-action:manipulation}
+#choices button:hover,#choices button:focus-visible{background:#534646}
+#status{position:absolute;z-index:5;bottom:3%;width:100%;text-align:center;color:white;text-shadow:0 1px 3px #000;pointer-events:none}
+#fs-toggle{z-index:8;position:fixed;top:max(8px,env(safe-area-inset-top));right:calc(max(8px,env(safe-area-inset-right)) + 38px);background:#1e1919b0;border:1px solid #777;border-radius:6px;color:#fff;width:30px;height:28px;padding:0;font-size:15px;line-height:1;cursor:pointer;opacity:.65;transition:opacity .15s}
+#fs-toggle:hover,#fs-toggle:active{opacity:1}
+#ios-fs-hint{position:absolute;left:0;right:0;bottom:2%;margin:0;text-align:center;font-size:12px;color:rgba(255,255,255,.65);text-shadow:0 1px 3px #000;pointer-events:none}
+#diagnostics-toggle,#diagnostics{z-index:8;position:fixed;top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right))}
+#diagnostics-toggle{background:#1e1919b0;border:1px solid #777;border-radius:50%;color:#fff;padding:3px 8px;cursor:pointer}
+#diagnostics{margin-top:36px;background:#171515ef;padding:12px;border:1px solid #777;border-radius:6px;width:min(440px,93vw);font:12px ui-monospace,monospace;color:#eee}
+#diagnostics button{min-height:32px;cursor:pointer}
+#stats{white-space:pre-wrap}
+.actions{display:flex;gap:5px;margin-top:8px}
+#log-text{font:11px ui-monospace,monospace;width:100%;height:min(26vh,180px);margin-top:8px;user-select:text}
+@supports(height:100dvh){
+ body{
+  --safe-x:calc(env(safe-area-inset-left) + env(safe-area-inset-right));
+  --safe-y:calc(env(safe-area-inset-top) + env(safe-area-inset-bottom));
+  height:100dvh;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)
+ }
+ #stage{width:min(calc(100vw - var(--safe-x)),calc((100dvh - var(--safe-y)) * 16 / 9))}
+}
+@media(pointer:coarse){
+ #choices{inset:2.3% 1% auto auto;width:27%;max-height:60%;touch-action:pan-y;overscroll-behavior:contain;display:block}
+ #choices button{
+  display:block;width:100%;min-height:44px;margin-bottom:4px;padding:.3em .2em;text-align:left;
+  font:italic 16px Georgia,serif;text-shadow:0 1px 2px #000,0 0 3px #000;
+  background:none;border:0;border-radius:0;touch-action:pan-y
+ }
+ #choices button:hover,#choices button:focus-visible{background:none;color:#e9b1a9}
+}
+@media(pointer:coarse) and (orientation:portrait){
+ #choices{width:34%}
+}
+#startup-error{position:absolute;z-index:10;inset:auto 0 8%;margin:auto;width:max-content;max-width:90%;padding:1rem;text-align:center;background:#191615;color:#fff;border:1px solid #807773;border-radius:.5rem}
+#startup-error p{margin:0 0 .65rem}
+#startup-retry{padding:.45rem 1rem;min-height:44px;font:inherit;cursor:pointer}

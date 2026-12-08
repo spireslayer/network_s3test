@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#08090c">
+  <meta name="color-scheme" content="dark">
+  <title>Branchstate</title>
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://huggingface.co" crossorigin>
+  <link rel="preconnect" href="https://us.aws.cdn.hf.co" crossorigin>
+  <link rel="stylesheet" href="./launcher.css">
+</head>
+<body>
+  <main class="hub">
+    <header class="hub-head">
+      <h1>Branchstate</h1>
+      <p class="hub-sub">Выберите игру — запуск сразу, без лишних экранов</p>
+    </header>
+
+    <section class="grid" aria-label="Игры">
+      <a class="card" href="./tinybunny/" data-game="tinybunny">
+        <div class="cover-wrap">
+          <picture>
+            <source srcset="./covers/tiny_bunny.webp" type="image/webp">
+            <img src="./covers/tiny_bunny.jpg" alt="Tiny Bunny" width="600" height="900" decoding="async" fetchpriority="high">
+          </picture>
+        </div>
+        <div class="meta">
+          <h2>Tiny Bunny</h2>
+          <span class="badge">Ren’Py SOTA · Instant Snapshot</span>
+        </div>
+      </a>
+
+      <a class="card" href="./slaytheprincess/" data-game="slaytheprincess">
+        <div class="cover-wrap">
+          <picture>
+            <source srcset="./covers/slay_the_princess.webp" type="image/webp">
+            <img src="./covers/slay_the_princess.jpg" alt="Slay the Princess" width="600" height="900" decoding="async" fetchpriority="high">
+          </picture>
+        </div>
+        <div class="meta">
+          <h2>Slay the Princess</h2>
+          <span class="badge">Ren’Py SOTA · Pristine Cut</span>
+        </div>
+      </a>
+
+      <a class="card" href="./va11halla/" data-game="va11halla">
+        <div class="cover-wrap">
+          <picture>
+            <source srcset="./covers/va11halla.webp" type="image/webp">
+            <img src="./covers/va11halla.jpg" alt="VA-11 Hall-A" width="267" height="400" decoding="async" fetchpriority="high">
+          </picture>
+        </div>
+        <div class="meta">
+          <h2>VA-11 Hall-A</h2>
+          <span class="badge">Butterscotch SOTA · Paletted WebGL2</span>
+        </div>
+      </a>
+    </section>
+
+    <footer class="hub-foot">
+      <span>HF Bucket Direct Streaming · ⓘ диагностика внутри каждой игры</span>
+    </footer>
+  </main>
+  <script>
+    // Forward optional ?hf=... or ?nosnap query flags to game links for testing/diagnostics
+    if (location.search) {
+      for (const a of document.querySelectorAll("a.card")) {
+        a.href = a.getAttribute("href") + location.search;
+      }
+    }
+  </script>
+</body>
+</html>
