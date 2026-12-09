@@ -7,8 +7,8 @@ import {
   hfCompileWasmGz,
 } from "../lib/hf-transport.js";
 
-const BUILD = "milkout-sota-r2";
-const CACHE_NAME = "milkout-sota-r2-edge";
+const BUILD = "milkout-sota-r3";
+const CACHE_NAME = "milkout-sota-r3-edge";
 const params = new URLSearchParams(location.search);
 const USE_HF_BOOT = Boolean(params.get("hf")) || params.get("boot") === "hf";
 const HF_BASE = params.get("hf")
@@ -246,7 +246,7 @@ const diagnostics = {
   bootOrigin: USE_HF_BOOT ? "hf" : "edge-same-origin",
   hfBase: HF_BASE,
   boot: performance.now(),
-  mode: "pixel-exact+stream-audio",
+  mode: "native-1080p+stream-audio",
   currentLabel: "boot",
   artPack: "pending",
   video: "idle",
@@ -403,13 +403,13 @@ const hfUrl = name => new URL(name, HF_BASE).href;
 const bootAssetUrl = name => {
   if (USE_HF_BOOT) return hfUrl(name);
   if (name === "renpy.wasm.gz" || name === "renpy.data.gz") {
-    return new URL("engine/" + name + "?v=r2", rootScope).href;
+    return new URL("engine/" + name + "?v=r3", rootScope).href;
   }
   if (name === "start.zip.gz" || name === "index.json.gz") {
-    return new URL("boot/" + name + "?v=r2", scope).href;
+    return new URL("boot/" + name + "?v=r3", scope).href;
   }
   if (name === "media/art.bin") {
-    return new URL("boot/art.bin?v=r2", scope).href;
+    return new URL("boot/art.bin?v=r3", scope).href;
   }
   return hfUrl(name);
 };
@@ -545,7 +545,7 @@ async function startBackgroundArtUnpack() {
   try {
     const idx = await getCatalog();
     const primaryUrl = bootAssetUrl("media/art.bin");
-    const cacheKey = new URL("__milkout_art_r2__", scope).href;
+    const cacheKey = new URL("__milkout_art_r3__", scope).href;
     let cache = null;
     try { cache = await caches.open(CACHE_NAME); } catch {}
     let buf = null;
@@ -631,7 +631,7 @@ function installDelivery() {
     if (!entry) throw new Error("Asset not found: " + path);
     const [shard, offset, length] = entry;
     const end = offset + length - 1;
-    const cacheKey = new URL("__milkout_asset_r2__/" + encodeURIComponent(path), scope).href;
+    const cacheKey = new URL("__milkout_asset_r3__/" + encodeURIComponent(path), scope).href;
     const t0 = performance.now();
     let cache = null;
     try { cache = await caches.open(CACHE_NAME); } catch {}
