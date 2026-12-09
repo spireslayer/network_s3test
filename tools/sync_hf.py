@@ -184,7 +184,7 @@ def stage_milkoutside(out: Path):
     link(MILKOUT_OUT / "media" / "audio.bin", out / "media" / "audio.bin")
     link(MILKOUT_OUT / "media" / "art.bin", out / "media" / "art.bin")
     link_tree(MILKOUT_OUT / "media" / "videos", out / "media" / "videos")
-    return write_release_manifest(out, "milkoutside", "milkout-sota-r1")
+    return write_release_manifest(out, "milkoutside", "milkout-sota-r2")
 
 
 STAGERS = {

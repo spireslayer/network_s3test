@@ -7,13 +7,22 @@ import {
   hfCompileWasmGz,
 } from "../lib/hf-transport.js";
 
-const BUILD = "milkout-sota-r1";
-const CACHE_NAME = "milkout-sota-r1-hf";
+const BUILD = "milkout-sota-r2";
+const CACHE_NAME = "milkout-sota-r2-edge";
 const params = new URLSearchParams(location.search);
+const USE_HF_BOOT = Boolean(params.get("hf")) || params.get("boot") === "hf";
 const HF_BASE = params.get("hf")
   ? new URL(params.get("hf"), location.href).href
   : getHfBase("milkoutside/");
 const scope = new URL("./", location.href);
+const rootScope = new URL("../", location.href);
+
+// Evict stale r1 Cache Storage so mobile Safari doesn't retain old blobs
+caches.keys?.().then(keys => {
+  for (const k of keys) {
+    if (k.startsWith("milkout-sota-") && k !== CACHE_NAME) caches.delete(k).catch(() => {});
+  }
+}).catch(() => {});
 
 const stageEl = document.querySelector("#stage");
 const rotateOverlay = document.querySelector("#rotate-overlay");
@@ -170,11 +179,12 @@ let videoBlessed = false;
 function unlockAudioAndVideo() {
   try {
     const ctxs = [];
+    if (window.renpyAudio?.context) ctxs.push(window.renpyAudio.context);
     if (window.SDL?.audioContext) ctxs.push(window.SDL.audioContext);
     if (window.Module?.SDL2?.audioContext) ctxs.push(window.Module.SDL2.audioContext);
     if (window.AL?.currentCtx?.audioCtx) ctxs.push(window.AL.currentCtx.audioCtx);
     for (const c of ctxs) {
-      if (c && c.state === "suspended") c.resume().catch(() => {});
+      if (c && (c.state === "suspended" || c.state === "interrupted")) c.resume().catch(() => {});
     }
   } catch {}
   if (!videoBlessed && cutsceneVideo && cutsceneLayer?.hidden) {
@@ -190,13 +200,53 @@ function unlockAudioAndVideo() {
 window.addEventListener("pointerdown", unlockAudioAndVideo, { passive: true });
 window.addEventListener("keydown", unlockAudioAndVideo, { passive: true });
 
-// ---------------- Diagnostics HUD ----------------
+// ---------------- Reliable IDBFS Save Persistence ----------------
+let saveSyncInFlight = false;
+let saveSyncQueued = false;
+let lastSaveSync = "none";
+let saveSyncCount = 0;
+
+function syncSavesToIDB() {
+  if (typeof FS === "undefined" || typeof FS.syncfs !== "function") return;
+  if (saveSyncInFlight) {
+    saveSyncQueued = true;
+    return;
+  }
+  saveSyncInFlight = true;
+  try {
+    FS.syncfs(false, err => {
+      saveSyncInFlight = false;
+      if (err) {
+        lastSaveSync = "err:" + String(err);
+        diagnostics.errors.push("IDBFS_SYNC: " + String(err));
+      } else {
+        saveSyncCount++;
+        lastSaveSync = `ok #${saveSyncCount} (${Math.round((performance.now() - diagnostics.boot) / 1000)}s)`;
+      }
+      if (saveSyncQueued) {
+        saveSyncQueued = false;
+        setTimeout(syncSavesToIDB, 400);
+      }
+    });
+  } catch (e) {
+    saveSyncInFlight = false;
+    lastSaveSync = "err:" + String(e);
+  }
+}
+window.milkoutSyncSaves = syncSavesToIDB;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") syncSavesToIDB();
+});
+window.addEventListener("pagehide", () => syncSavesToIDB());
+
+// ---------------- Real Memory & Diagnostics Profiler ----------------
 const diagnostics = {
   session: "milkout-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7),
   build: BUILD,
+  bootOrigin: USE_HF_BOOT ? "hf" : "edge-same-origin",
   hfBase: HF_BASE,
   boot: performance.now(),
-  mode: "stream-sota",
+  mode: "pixel-exact+stream-audio",
   currentLabel: "boot",
   artPack: "pending",
   video: "idle",
@@ -206,6 +256,8 @@ const diagnostics = {
   marks: [],
   wasmPeak: 0,
   gpuPeak: 0,
+  audioPcmPeak: 0,
+  memfsPeak: 0,
   jsPeak: 0,
   netReqs: 0,
   netBytes: 0,
@@ -217,23 +269,56 @@ function mark(name) {
   diagnostics.marks.push([name, Math.round(performance.now() - diagnostics.boot), window.HEAPU8?.byteLength || 0]);
 }
 
-function sampleMem() {
+function measureMemfsBytes(dir = "/game") {
+  if (typeof FS === "undefined") return 0;
+  let total = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const cur = stack.pop();
+    let entries;
+    try { entries = FS.readdir(cur); } catch { continue; }
+    for (const name of entries) {
+      if (name === "." || name === "..") continue;
+      const p = cur + "/" + name;
+      try {
+        const st = FS.stat(p);
+        if (FS.isDir(st.mode)) stack.push(p);
+        else total += st.size || 0;
+      } catch {}
+    }
+  }
+  return total;
+}
+
+let cachedMemfs = 0;
+let lastMemfsAt = 0;
+
+function sampleMem(includeMemfs = false) {
   const wasm = window.HEAPU8?.byteLength || 0;
   const gpu = window.playTextureMemory?.() || 0;
+  const audio = window.milkoutAudioMem?.() || { pcmBytes: 0, streamCount: 0 };
   const js = performance.memory?.usedJSHeapSize || 0;
+  const now = performance.now();
+  if (includeMemfs || now - lastMemfsAt > 4000) {
+    cachedMemfs = measureMemfsBytes("/game");
+    lastMemfsAt = now;
+  }
   if (wasm > diagnostics.wasmPeak) diagnostics.wasmPeak = wasm;
   if (gpu > diagnostics.gpuPeak) diagnostics.gpuPeak = gpu;
+  if (audio.pcmBytes > diagnostics.audioPcmPeak) diagnostics.audioPcmPeak = audio.pcmBytes;
+  if (cachedMemfs > diagnostics.memfsPeak) diagnostics.memfsPeak = cachedMemfs;
   if (js > diagnostics.jsPeak) diagnostics.jsPeak = js;
-  return { wasm, gpu, js };
+  return { wasm, gpu, audioPcm: audio.pcmBytes, audioStreams: audio.streamCount, memfs: cachedMemfs, js };
 }
 
 function buildSnapshot() {
-  const mem = sampleMem();
+  const mem = sampleMem(true);
   const marksObj = {};
   for (const [k, ms] of diagnostics.marks) marksObj[k] ??= ms;
   return {
     session: diagnostics.session,
     build: diagnostics.build,
+    bootOrigin: diagnostics.bootOrigin,
     mode: diagnostics.mode,
     hfBase: diagnostics.hfBase,
     browser: navigator.userAgent.slice(0, 180),
@@ -241,12 +326,17 @@ function buildSnapshot() {
     scene: diagnostics.currentLabel,
     artPack: diagnostics.artPack,
     video: diagnostics.video,
+    saves: lastSaveSync,
     marks: marksObj,
     memory: {
       wasmMB: +(mem.wasm / 1048576).toFixed(1),
       wasmPeakMB: +(diagnostics.wasmPeak / 1048576).toFixed(1),
       gpuTrackedMB: +(mem.gpu / 1048576).toFixed(1),
       gpuPeakMB: +(diagnostics.gpuPeak / 1048576).toFixed(1),
+      audioPcmMB: +(mem.audioPcm / 1048576).toFixed(2),
+      audioPcmPeakMB: +(diagnostics.audioPcmPeak / 1048576).toFixed(2),
+      audioStreams: mem.audioStreams,
+      memfsMB: +(mem.memfs / 1048576).toFixed(1),
       jsUsedMB: +(mem.js / 1048576).toFixed(1),
     },
     network: {
@@ -263,12 +353,13 @@ window.milkoutReadLog = buildSnapshot;
 function renderDiag() {
   const s = buildSnapshot();
   diagStats.textContent = [
-    `Build:  ${s.build} (${s.mode})`,
+    `Build:  ${s.build} (${s.bootOrigin})`,
     `Scene:  ${s.scene} · art: ${s.artPack} · vid: ${s.video}`,
     `Marks:  wasm ${s.marks.wasm_instantiated ?? "–"}ms · ready ${s.marks.ready ?? "–"}ms`,
-    `WASM:   ${s.memory.wasmMB} MiB (peak ${s.memory.wasmPeakMB})`,
+    `WASM:   ${s.memory.wasmMB} MiB (peak ${s.memory.wasmPeakMB}) · MEMFS ${s.memory.memfsMB} MiB`,
     `GPU:    ${s.memory.gpuTrackedMB} MiB (peak ${s.memory.gpuPeakMB})`,
-    `JS:     ${s.memory.jsUsedMB} MiB`,
+    `Audio:  PCM ${s.memory.audioPcmMB} MiB (peak ${s.memory.audioPcmPeakMB}) · streams ${s.memory.audioStreams}`,
+    `Saves:  ${s.saves} · JS ${s.memory.jsUsedMB} MiB`,
     `Net:    ${s.network.requests} req · ${s.network.bytesMB} MiB · errors ${s.errors.length}`,
     diagnostics.notice,
   ].filter(Boolean).join("\n");
@@ -294,9 +385,9 @@ addEventListener("keydown", e => {
   if (e.code === "Backslash" || e.code === "F12") { e.preventDefault(); toggleDiag(); }
 }, true);
 setInterval(() => {
-  sampleMem();
+  sampleMem(false);
   if (!diagPanel.hidden) renderDiag();
-}, 750);
+}, 1000);
 
 function failBoot(error) {
   diagnostics.errors.push(String(error));
@@ -308,10 +399,26 @@ window.tinyStartError = failBoot;
 bootRetry?.addEventListener("click", () => location.reload());
 
 const hfUrl = name => new URL(name, HF_BASE).href;
+// Same-origin Fastly Edge CDN URLs for zero-redirect cold boot (with automatic HF fallback)
+const bootAssetUrl = name => {
+  if (USE_HF_BOOT) return hfUrl(name);
+  if (name === "renpy.wasm.gz" || name === "renpy.data.gz") {
+    return new URL("engine/" + name + "?v=r2", rootScope).href;
+  }
+  if (name === "start.zip.gz" || name === "index.json.gz") {
+    return new URL("boot/" + name + "?v=r2", scope).href;
+  }
+  if (name === "media/art.bin") {
+    return new URL("boot/art.bin?v=r2", scope).href;
+  }
+  return hfUrl(name);
+};
+
 let directCatalog = null;
 function getCatalog() {
   if (!directCatalog) {
-    directCatalog = hfFetchGzJson(hfUrl("index.json.gz"), { cacheName: CACHE_NAME, priority: "high" });
+    directCatalog = hfFetchGzJson(bootAssetUrl("index.json.gz"), { cacheName: CACHE_NAME, priority: "high" })
+      .catch(() => hfFetchGzJson(hfUrl("index.json.gz"), { cacheName: CACHE_NAME, priority: "high" }));
   }
   return directCatalog;
 }
@@ -423,13 +530,12 @@ window.milkoutPlayMovie = (hfRelPath, volume = 0.8, loops = 0) => {
   const p = cutsceneVideo.play();
   if (p?.catch) {
     p.catch(() => {
-      // Autoplay blocked -> show crisp tap-to-play overlay so user can watch with sound
       if (movieState === "playing" && cutsceneTap) cutsceneTap.hidden = false;
     });
   }
 };
 
-// ---------------- Single-Shot Background Art Pack (4.55 MiB -> Permanent MEMFS) ----------------
+// ---------------- Single-Shot Background Art Pack (1.93 MiB -> Permanent MEMFS) ----------------
 let artBulkStarted = false;
 async function startBackgroundArtUnpack() {
   if (artBulkStarted) return;
@@ -438,8 +544,8 @@ async function startBackgroundArtUnpack() {
   const t0 = performance.now();
   try {
     const idx = await getCatalog();
-    const url = hfUrl("media/art.bin");
-    const cacheKey = new URL("__milkout_art_bin__", scope).href;
+    const primaryUrl = bootAssetUrl("media/art.bin");
+    const cacheKey = new URL("__milkout_art_r2__", scope).href;
     let cache = null;
     try { cache = await caches.open(CACHE_NAME); } catch {}
     let buf = null;
@@ -452,7 +558,10 @@ async function startBackgroundArtUnpack() {
       }
     }
     if (!buf) {
-      const resp = await hfFetch(url, { priority: "low", signal: AbortSignal.timeout(45000) });
+      let resp = await hfFetch(primaryUrl, { priority: "low", signal: AbortSignal.timeout(45000) }).catch(() => null);
+      if (!resp || !resp.ok) {
+        resp = await hfFetch(hfUrl("media/art.bin"), { priority: "low", signal: AbortSignal.timeout(45000) });
+      }
       if (!resp.ok) throw new Error("art.bin HTTP " + resp.status);
       buf = new Uint8Array(await resp.arrayBuffer());
       diagnostics.netReqs++;
@@ -461,7 +570,6 @@ async function startBackgroundArtUnpack() {
         cache.put(cacheKey, new Response(buf, { headers: { "Content-Type": "application/octet-stream" } })).catch(() => {});
       }
     }
-    // Wait until Emscripten FS is mounted
     while (typeof FS === "undefined") {
       await new Promise(r => setTimeout(r, 30));
     }
@@ -476,14 +584,15 @@ async function startBackgroundArtUnpack() {
         FS.mkdirTree(dir);
         createdDirs.add(dir);
       }
-      // Write a tight slice copy so the big ArrayBuffer can be GC'd after loop!
       const slice = buf.slice(entry[1], entry[1] + entry[2]);
       FS.writeFile(full, slice, { canOwn: true });
       count++;
     }
+    const byteLen = buf.byteLength;
+    buf = null; // allow immediate GC of temporary bulk buffer
     const ms = Math.round(performance.now() - t0);
     diagnostics.artPack = `ready (${count} files, ${ms}ms${fromCache ? ", cache" : ""})`;
-    diagnostics.downloads.push(["media/art.bin", 200, ms, buf.byteLength, fromCache ? "cache" : "bulk"]);
+    diagnostics.downloads.push(["media/art.bin", 200, ms, byteLen, fromCache ? "cache" : "bulk"]);
     mark("art_ready");
   } catch (err) {
     diagnostics.artPack = "range-fallback";
@@ -496,7 +605,6 @@ function installDelivery() {
   window.tinyMobile = isPhoneLike;
   window.tinyDPR = ratio => {
     const [w, h] = measureStage16x9();
-    // Native Milk Outside resolution is 1920x1080 (16:9): razor-sharp text & pixel art on mobile & desktop
     const cap1080 = Math.max(1920 / Math.max(1, w), 1080 / Math.max(1, h));
     if (isPhoneLike) {
       const min720 = Math.max(1280 / Math.max(1, w), 720 / Math.max(1, h));
@@ -523,7 +631,7 @@ function installDelivery() {
     if (!entry) throw new Error("Asset not found: " + path);
     const [shard, offset, length] = entry;
     const end = offset + length - 1;
-    const cacheKey = new URL("__milkout_asset__/" + encodeURIComponent(path), scope).href;
+    const cacheKey = new URL("__milkout_asset_r2__/" + encodeURIComponent(path), scope).href;
     const t0 = performance.now();
     let cache = null;
     try { cache = await caches.open(CACHE_NAME); } catch {}
@@ -535,7 +643,8 @@ function installDelivery() {
         return data;
       }
     }
-    const resp = await hfFetchRange(hfUrl(shard), offset, end, { signal: AbortSignal.timeout(25000) });
+    const shardUrl = shard === "media/art.bin" ? bootAssetUrl(shard) : hfUrl(shard);
+    const resp = await hfFetchRange(shardUrl, offset, end, { signal: AbortSignal.timeout(25000) });
     const data = new Uint8Array(await resp.arrayBuffer());
     diagnostics.netReqs++;
     diagnostics.netBytes += data.byteLength;
@@ -562,7 +671,6 @@ function installDelivery() {
         const file = fsPath(job.path);
         FS.mkdirTree(file.slice(0, file.lastIndexOf("/")));
         FS.writeFile(file, data, { canOwn: true });
-        // Do NOT push images to loaded[] so webloader keeps all 4.55 MiB of gameplay WebPs permanently in MEMFS
         if (job.kind !== "image") loaded.push(job.path);
         return;
       } catch (error) {
@@ -615,16 +723,18 @@ async function launchImmediately() {
   installDelivery();
   setStatusText("Загрузка движка и игры…");
 
-  // Download & decompress ALL 4 boot files in parallel from HF CDN + Cache Storage
-  const wasmP = hfCompileWasmGz(hfUrl("renpy.wasm.gz"), { cacheName: CACHE_NAME, priority: "high" });
-  const dataP = hfFetchGzResponse(hfUrl("renpy.data.gz"), "application/octet-stream", { cacheName: CACHE_NAME, priority: "high" });
-  const starterP = hfFetchGzResponse(hfUrl("start.zip.gz"), "application/zip", { cacheName: CACHE_NAME, priority: "high" });
+  // Same-origin Fastly Edge boot (0 redirects, 0 CORS preflight) with seamless HF fallback
+  const wasmP = hfCompileWasmGz(bootAssetUrl("renpy.wasm.gz"), { cacheName: CACHE_NAME, priority: "high" })
+    .catch(() => hfCompileWasmGz(hfUrl("renpy.wasm.gz"), { cacheName: CACHE_NAME, priority: "high" }));
+  const dataP = hfFetchGzResponse(bootAssetUrl("renpy.data.gz"), "application/octet-stream", { cacheName: CACHE_NAME, priority: "high" })
+    .catch(() => hfFetchGzResponse(hfUrl("renpy.data.gz"), "application/octet-stream", { cacheName: CACHE_NAME, priority: "high" }));
+  const starterP = hfFetchGzResponse(bootAssetUrl("start.zip.gz"), "application/zip", { cacheName: CACHE_NAME, priority: "high" })
+    .catch(() => hfFetchGzResponse(hfUrl("start.zip.gz"), "application/zip", { cacheName: CACHE_NAME, priority: "high" }));
   const catalogP = getCatalog();
   wasmP.catch(() => {}); dataP.catch(() => {}); starterP.catch(() => {}); catalogP.catch(() => {});
 
   window.tinyStarter = starterP;
 
-  // Intercept renpy.data fetch from Emscripten's loadPackage so it reads our parallel decompressed stream
   const dataUrl = new URL("./renpy.data", scope).href;
   const nativeFetch = window.fetch;
   window.fetch = function (request, ...options) {
@@ -633,7 +743,6 @@ async function launchImmediately() {
     return nativeFetch.call(window, request, ...options);
   };
 
-  // Hold launch until landscape on phones (while downloads finish in parallel)
   await waitForLandscape();
   measureStage16x9();
 
@@ -649,12 +758,13 @@ async function launchImmediately() {
       return {};
     },
     onExit(status) {
+      syncSavesToIDB();
       if (status === 0) location.href = "../";
     },
     onAbort: failBoot,
   };
 
-  await loadScript("./renpy-pre.js?v=r1");
+  await loadScript("./renpy-pre.js?v=r2");
 
   const origPresplashEnd = window.presplashEnd;
   window.presplashEnd = () => {
@@ -665,7 +775,7 @@ async function launchImmediately() {
     requestAnimationFrame(() => dispatchStageResize(true));
   };
 
-  await loadScript("./renpy.js?v=r1");
+  await loadScript("./renpy.js?v=r2");
 }
 
 addEventListener("error", e => diagnostics.errors.push("ERR: " + (e.message || "unknown")));
