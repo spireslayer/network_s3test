@@ -337,7 +337,9 @@ function loadScript(url) {
     document.head.append(s);
   });
 }
-const waitFS = async () => { while (typeof FS === "undefined") await new Promise(r => setTimeout(r, 30)); };
+// MEMFS writes need the wasm heap (MEMFS.write compares against HEAP8.buffer), not just the FS object.
+const fsReady = () => typeof FS !== "undefined" && Boolean(window.HEAP8);
+const waitFS = async () => { while (!fsReady()) await new Promise(r => setTimeout(r, 30)); };
 
 // Whole-shard materialization into MEMFS (one request, Cache Storage for repeat visits).
 const packState = {};
@@ -400,8 +402,14 @@ function installDelivery() {
 
   window.tinyVideoURL = path => hfUrl(path);
   window.tinyAssetStatus = path => {
-    if (typeof FS !== "undefined" && FS.analyzePath(fsPath(path)).exists) return "ready";
+    if (fsReady() && FS.analyzePath(fsPath(path)).exists) return "ready";
     const j = jobs.get(path);
+    if (j?.error && (j.attempts || 0) < 3) {
+      // Transient failure (network, or a speculative fetch that raced engine startup): retry, don't abort.
+      j.attempts = (j.attempts || 0) + 1; j.error = null; j.started = false; j.urgent = true;
+      pump();
+      return "loading";
+    }
     return j ? (j.error ? "error" : "loading") : "missing";
   };
   window.tinyTakeLoaded = () => loaded.length ? JSON.stringify(loaded.splice(0)) : "";
@@ -461,7 +469,7 @@ function installDelivery() {
     }
   }
   window.tinyEnsure = (path, kind, urgent) => {
-    if (typeof FS !== "undefined" && FS.analyzePath(fsPath(path)).exists) return;
+    if (fsReady() && FS.analyzePath(fsPath(path)).exists) return;
     let j = jobs.get(path);
     if (j?.error) { jobs.delete(path); j = null; }  // a failed fetch is retried on the next request
     if (!j) { j = { path, kind, urgent }; jobs.set(path, j); }
