@@ -140,3 +140,25 @@ Ren'Py 7→8.6.2 грабли (подтверждены на Milk):
 - Чистить `._*` перед commit/push, сохранять `CNAME`, сайт чисто статический (Pages + HF).
 - Никогда не коммитить секреты/токены в публичный `spireslayer/network_s3test`.
 - Upstash держать чистым.
+
+## Analogue: A Hate Story (live: https://branchstate.com/analogue/, build analogue-sota-r2)
+
+Pipeline (originals in `/Volumes/Untitled/Analogue/Analogue A Hate Story` are never touched):
+1. `python3 /Volumes/Untitled/Analogue/port/port_analogue.py` builds a deterministic `port/project/game`: exact-count source patches, py2→py3 fixes, `script_version.txt = (6, 13, 11)` (8.x's own 6.13 compat table), Preferences gets RU button and loses resolution modes.
+2. `python3 /Volumes/Untitled/Analogue/port/build_analogue_sota.py` produces `port/sota_out` (compile + lint, shards, start.zip).
+3. `port/stage_local.sh` copies renpy.js, start.zip, index and art.bin into `network_s3test/analogue/`.
+4. `<SDK python3.12> tools/sync_hf.py analogue` uploads to `hf://buckets/nanohit1/branchstate/analogue/`.
+5. Commit and push (Pages). Bump `BUILD`/`V` in the builder and in `analogue/boot.js` whenever shard offsets change.
+
+Tests:
+- `node port/test_web.mjs <url> <out> [--mobile] [--lte] --steps=JSON` (journey runner, screenshots, diagnostics).
+- Local server: `python3 /Volumes/Untitled/tiny_bunny/port/src/bs_serve.py <site> <hf-mirror> 18830 0.0.0.0` (Range); use `?hf=/hf/` for a full-local run.
+- `?nobulk` traces the exact image working set; `port/boot_images.json` holds the 19-image menu set.
+
+Verified:
+- Pixels: 234 character layers and 183 UI images are pixel-identical to the originals (trim + lossless WebP).
+- Translation tables: the build-compiled `.rpt` equals the game's own NewTranslator output, 3014/3014 for RU/KR/JP.
+
+Known limits:
+- Local headless WebKit hangs on `newPage` (environment). Mobile was checked with Chromium iPhone emulation; real Safari still needs checking.
+- Cold critical path is ~13 MB: shared engine 8.8 MB plus start.zip 4.4 MB. The next lever is a cross-game shared engine-core zip.
