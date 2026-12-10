@@ -1,0 +1,142 @@
+# SESSION HANDOFF — Branchstate SOTA VN Web Ports
+
+Восстановлено 2026-12-11 из Antigravity-сессии **«Browser Port Optimization For Visual Novels»**
+(conversation `8c1943bc-2907-46c8-97b7-0f076e157984`, 2913 шагов, 9 compaction-checkpoint'ов,
+workspace `/Volumes/Untitled/tiny_bunny`, 07.12 → 10.12.2026; Gemini 4 Neon → Claude Opus 5.5).
+
+Секреты лежат отдельно: [SESSION_SECRETS.local.md](SESSION_SECRETS.local.md) (в `.gitignore`, репо публичное!).
+
+---
+
+## 0. TL;DR — где остановились
+
+- **Активная задача:** порт **Analogue: A Hate Story** (`/Volumes/Untitled/Analogue/Analogue A Hate Story`) на Ren'Py 8.6.2 Web
+  по пайплайну Milk Outside + выкладка на `https://branchstate.com/analogue/` (HF bucket + GitHub Pages) для LTE-теста.
+- **Сделано по Analogue: только разведка/распаковка (~15 мин работы).** Билдера нет, ничего не скомпилировано, ничего не залито.
+  Сессия оборвалась на лимитах сразу после инвентаризации картинок и аудио (шаги 2905–2911).
+- Предыдущие 5 игр — в проде и рабочие (см. §2). Рабочее дерево `network_s3test` чистое, HEAD `5b91836`.
+
+---
+
+## 1. Инфраструктура (общая платформа)
+
+| Что | Где / как |
+|---|---|
+| Сайт (GitHub Pages) | репо `spireslayer/network_s3test`, локально `/Volumes/Untitled/network_s3test`, ветка `main`, `CNAME`=`branchstate.com` (не трогать) |
+| `gh` CLI | залогинен `spireslayer` (активный, keyring), также `nanohit` (неактивный) |
+| HF Bucket (публичный) | `hf://buckets/nanohit1/branchstate`, `hf` CLI залогинен как `nanohit1` (`~/.local/bin/hf`, токен в `~/.cache/huggingface/token`) |
+| Селективный sync | `/Volumes/Untitled/tiny_bunny/port/sdk/renpy-8.6.2-sdk/lib/py3-mac-universal/python tools/sync_hf.py <all\|tinybunny\|slaytheprincess\|va11halla\|milk\|milkoutside> [--dry-run]` — нужен Python 3.12 из SDK (системный 3.9.6 падает на `set[str] \| None`). Для новой игры добавить `stage_analogue()` + ветку в `main()` |
+| Общий транспорт | `lib/hf-transport.js` — кэш подписанных `*.cdn.hf.co` редиректов (1 RTT на Range), `DecompressionStream('gzip')`, `cache:"no-store"` против Chrome Range-lock |
+| Общий движок (same-origin edge) | `engine/renpy.wasm.gz` (6.4 MB), `engine/renpy.data.gz` (2.4 MB) — общий для Ren'Py 8.6.2 игр, отдаётся с Fastly (GitHub Pages) |
+| Игровой boot same-origin | `<game>/boot/{start.zip.gz,index.json.gz,art.bin}` в репо; fallback на HF, `?boot=hf` форсит HF |
+| Ren'Py SDK + Python 3.12.8 | `/Volumes/Untitled/tiny_bunny/port/sdk/renpy-8.6.2-sdk/` |
+| Чистый web-шаблон | `/Volumes/Untitled/tiny_bunny/port/template-clean-web/` |
+| Эталонный билдер | `/Volumes/Untitled/milkoutside/build_milkoutside_sota.py` (1487 строк; кэш `sota_cache/`, выход `sota_out/`) |
+| Эталонный клиент | `network_s3test/milkoutside/{index.html,boot.js,gpu.js,renpy-pre.js,renpy.js,manifest.json}` |
+| Playwright (Chromium+WebKit) | `/private/tmp/va11-playwright-webkit/index.mjs` (в /tmp — мог быть стёрт ребутом, проверить) |
+| UNRAR 7.01 (собран) | `~/.gemini/antigravity/brain/8c1943bc-…/scratch/unrar_build/unrar/unrar` |
+| Скрины верификации | `~/.gemini/antigravity/brain/8c1943bc-…/scratch/{tb_verify,milk_verify,milkout_verify_r2,milkout_verify_r3}/` |
+
+**Деплой-цикл:** билдер → `sota_out/` → `sync_hf.py <game>` (HF) → скопировать клиент + `boot/` в `network_s3test/<game>/` →
+удалить `._*` (ExFAT AppleDouble, в т.ч. внутри `.git`) → commit → `git pull --rebase` (CNAME) → push → ждать `gh api repos/spireslayer/network_s3test/pages/builds/latest` = `built` → живая проверка Playwright с `https://branchstate.com/<game>/`.
+
+**Tailnet:** для локальных тестов с iPhone пользователь просил поднимать на tailnet (тот же Wi-Fi). Сейчас основной канал теста — домен (LTE).
+
+---
+
+## 2. Состояние игр в проде (`https://branchstate.com/`)
+
+| Путь | Игра | Движок | Билд | Примечания |
+|---|---|---|---|---|
+| `/tinybunny/` | Tiny Bunny | Ren'Py (WASM snapshot) | `tb-sota-r3` | авто-старт без Play, HUD `ⓘ`, forced landscape + strict 16:9 через патч 5 SDL3 size-хуков (`__tbStageW/H`) |
+| `/slaytheprincess/` | Slay the Princess — Pristine Cut | Ren'Py | `stp-sota-r3` | scene-bundle streaming, SW Range-coalescing, RU/EN быстрый (`locales/russian.zip` 345 KB), fullscreen; движок в 16:9 `<iframe>` |
+| `/va11halla/` | VA-11 Hall-A | GameMaker → Butterscotch (JSPI+Asyncify) | `va11-sota-r4` | палитровый WebGL2-шейдер, AAC-LC стрим, RU↔EN мгновенно |
+| `/milk/` | Milk inside a bag of milk | Ren'Py 7→8.6.2 | — | 12.5 MiB cold boot, без снапшота, HF Range Opus |
+| `/milkoutside/` | Milk outside a bag of milk | Ren'Py 8.1.3 Linux `.run` → 8.6.2 | `milkout-sota-r3` (`5b91836`) | см. ниже — **самый свежий эталон** |
+
+Milk Outside r3 — ключевые решения (переносить в Analogue):
+- Мёртвые ассеты вырезаны по аудиту ссылок (−133 MiB).
+- **Все картинки — нативное разрешение, lossless WebP** (710 шт, 17.7→4.8 MiB), `gui/`/курсоры — PNG; `media/art.bin` одним запросом на `ready`, живёт в MEMFS. Гигантские картинки (>4000px) режутся на полосы (WebGL-лимит).
+- **НИКАКОГО даунскейла.** r2 «пиксель-точный» даунскейл сломал графику: `ImageChops.difference` на RGBA вычитал альфу (255−255=0) → `getbbox()`=None на непрозрачных картинках → фоны ужимались 6×. Пользователь жёстко отреагировал («всё пикселизовано»). Любое изменение пикселей — только с независимой проверкой по RGB+A раздельно и визуально.
+- **Аудио:** длинные треки (≥12 s) → AAC-LC `.m4a` в `media/audio.bin`, стрим через `HTMLAudioElement` (патч `renpy/common/_audio.js`, `createMediaElementSource`, `revokeObjectURL` на stop/end) → 0 MiB PCM. Причина: `decodeAudioData` 8.5-мин трека = 196 MiB Float32 → Jetsam-краш iOS Safari через 40 мин. Короткие SFX → Opus в `start.zip`. Label→music граф для префетча (HTTP 206 Range) + эвикция из MEMFS.
+- Видео → H.264/AAC faststart MP4 через нативный `<video playsinline>` мост (`window.milkoutPlayMovie`).
+- Шрифты сабсетятся по реально используемым символам всех языков.
+- Фиксы: блипы не заканчивались (`fancytext.rpy`: `self.slow=False` + `interface.timeout(0)`); чёрная полоса на мобиле (убран шаблонный `variant "small"` `gui/phone/textbox.png`); автосейв `auto-1` каждые 5 интеракций/15 s через `config.interact_callbacks` + `FS.syncfs` на `visibilitychange/pagehide` + Continue из `auto-*`.
+- Честный HUD `ⓘ`: WASM, MEMFS, GPU, Audio PCM+streams, Saves(IDBFS), JS, bootOrigin.
+- Живые цифры: cold ready ≈3.4–3.8 s, warm ≈0.85 s, WASM ~62–100 MiB, GPU ~33 MiB.
+
+Ren'Py 7→8.6.2 грабли (подтверждены на Milk):
+1. `config.keymap['self_voicing'].remove('v')` → ValueError; фильтровать list comprehension.
+2. Шрифты ищутся в `game/fonts/`, не в `images/`; добавить `images`,`fonts` в `config.searchpath`.
+3. `.pyc` в `start.zip` компилировать **SDK Python 3.12.8**, не системным.
+4. `renpy/test/` нельзя вырезать (безусловный импорт).
+5. `start.zip` должен содержать корневые `main.py`, `runtime-template.py`; `window.tinyStartError = failBoot` в boot.js.
+6. На ExFAT `shutil.rmtree(..., ignore_errors=True)` (AppleDouble исчезают сами).
+
+Серверный кэш: Upstash Redis проверен и **отвергнут** (2.1–3.5× медленнее CDN: Base64 +33 %, CORS preflight, нет `compileStreaming`); 32 ключа удалены, база пустая. Рекомендация пользователю (не внедрено): CDN с Brotli-11 + HTTP/3 + `immutable` (Cloudflare Free/Pages+R2 или BunnyCDN) — GitHub Pages даёт `max-age=600`; плюс фоновый прогрев общего движка на хабе. **R2 не использовать, пока пользователь явно не попросит.**
+
+---
+
+## 3. Analogue: A Hate Story — что известно
+
+Заметки предыдущего агента: `~/.gemini/antigravity/brain/8c1943bc-…/scratch/analogue_notes.md`.
+
+**Исходник (НЕ МЕНЯТЬ):** `/Volumes/Untitled/Analogue/Analogue A Hate Story` (607 MB, Windows-сборка, **Ren'Py 6.13.11**, Python 2.6).
+Архивы `game/`: `data.rpa` 56.6 MB (469 файлов), `nd.rpa` 22.3 MB, `sorry_about_this.rpa` 15.1 MB, `russian.rpa` 2.1 MB, `dlc1.rpa` 1.5 MB, + `bytecode.rpyb`.
+
+**Порядок RPA в 6.13:** reversed sorted ⇒ приоритет `sorry_about_this > russian > nd > dlc1 > data` (first wins).
+
+**Уже на диске:**
+- `/Volumes/Untitled/Analogue/work/ex/<arch>/` — распаковка каждого архива (`rpa_list.py`, `rpa_extract.py` там же).
+- `/Volumes/Untitled/Analogue/extracted_game/` (377 MB) — смерженное «эффективное» дерево по приоритету (data 292, sorry_about_this 271, russian 31, nd 19, dlc1 8 файлов).
+- `/Volumes/Untitled/Analogue/work/unrpyc/` — unrpyc master; `/work/dec/` — декомпиляция (`dec/russian/block*_ru.rpy` ок, 275 KB).
+- `/work/dump_ru.py` + `dec/script_ru_dump.txt` — AST-дамп `script_ru.rpyc` (unrpyc упал на SL1 screen).
+- `/work/img_inventory.json` — инвентарь картинок.
+
+**Скрипты/семантика:**
+- `sorry_about_this.rpa` содержит **полные `.rpy` исходники** (51 шт) — авторитетный источник. `options.rpy` там с `renpy.demo_mode = True` в начале; `data/…` переопределяет `init -2 python hide: renpy.demo_mode = False`.
+- Русский — фан-патч, только `.rpyc`: `block1..12_ru` декомпилированы ОК; `script_ru` надо **реконструировать руками из дампа**: алиасы `header1/2["хён э"/"мьют"]`, `translated_blocks["russian"]` + `call block*_ru` на init 1, `NewTranslator` со шрифтом forterm для `^`, `Character.languages["russian"]` (calibri), стили `[russian]`, `image incomingrussian`, ATL `thanks_ru`, `label ending_russian`. Его preferences screen (init −500) мёртв (перекрыт `screens.rpy`) ⇒ **RU-кнопку добавить самим** рядом с `NewLanguage("")/("korean")/("japanese")` в `screens.rpy:1011–1017`.
+- `data/input_kr.rpyc` — устаревший дубликат `HangulInput` из `script_kr` ⇒ выкинуть.
+- Перевод 6.13: `renpy.Translator` + `.rpt` (`<old` / `>new` / `^new-with-font`), применяется в `substitutions.substitute` ко ВСЕМ строкам; действие `Language` ставит `persistent._language`, `_language_activate()`, `restart_interaction`, `rollback(True,0)`. В 8.6.2 этот механизм иначе (`renpy.translation.translate_string`, `Character.prefix_suffix` с `who_what_sub_compat`) ⇒ нужен совместимый шим `renpy.Translator`/`.rpt` (korean.rpt/russian.rpt по 3014 строк, japanese.rpt пустой — JP идёт через `script_jp`/`block*_jp`).
+- Кастомный statement `message` (`00message.rpy`, `python early`, `renpy.statements.register`) + `tl_message`.
+- Steam: `import steam_api` + achievements в `script.rpy:53–1264` ⇒ застабить.
+- `set_resolution`, `Preference("display","fullscreen")`, `webbrowser.open_new` (`buyurl`) ⇒ веб-заглушки.
+- Разрешение игры **1024×640** (persistent.resolution 2; есть 1024×600).
+- Персонажи — `img_comp()` в `images.rpy` (init 3): `im.Composite` из `body` + выражения; Hyun-ae 650×1300, Mute 800×1600. Выражения — полноразмерные RGBA с крошечным непрозрачным bbox (~100×70 px лица) ⇒ кандидат №1: хранить кропы + offset, собирать композит при build time или через `Transform`/`Fixed` (семантика должна сохраниться).
+
+**Инвентарь ассетов:**
+- Картинки: 458 файлов, 16.67 MiB на диске, но **1045.8 MiB в декодированном RGBA** (omake 28 / 4.4 MiB, Hyun-Ae 137 / 4.39, root 177 / 3.44, Mute 98 / 2.4, endings 11 / 1.99, mini 7).
+- Шрифты: `NanumGothic.ttc` 12.8 MB + `gulim.ttf` 10.4 MB (только корейский) + mplus (JP), DejaVuSans (☆), calibri/forterm (RU) ⇒ сабсет по реальным строкам, KR/JP — ленивые локали.
+- Музыка: mp3/ogg 44.1 kHz 160 kbps, 22–226 s (например `mute12172011.mp3` 226 s, `hyunaenicemastered…` 171 s) — все ≥12 s ⇒ стрим AAC `.m4a`; `click.mp3` 2 s ⇒ SFX Opus. `.nd.` файлы — из `nd.rpa` (New Dawn / концовки?).
+- Музыкальная логика в `script.rpy` (`new_track`, `renpy.music.queue(HYUNAE/MUTE…)`, `terminal_music`) — граф для префетча строить отсюда.
+
+---
+
+## 4. Требования пользователя к Analogue (промпт от 09.12 23:44, дословные принципы)
+
+Тем же пайплайном, но **радикальнее**: elimination over acceleration («зачем мы вообще это делаем?»), вынос вычислений из критического пути / в build time (AOT specialization), оптимизировать рабочее множество, семантическое разбиение (храни/грузи/освобождай вместе), у каждого ресурса жизненный цикл, память многомерна (steady-state, пик, скорость роста), фокус на локальном и повторном старте, experiments first, искать первопричину на стыках подсистем, сначала архитектура — потом ускорители, общие решения централизовать (платформа → «универсальный компилятор десктопных приложений для Web»), частные изолировать.
+Сжато: *measure first, find the dominant cost, eliminate before optimizing, specialize at build time, optimize the working set, partition semantically, prefer lazy materialization, stream instead of accumulating, use native primitives, own every resource, minimize copies and representations, prioritize the critical path, bound speculation, adapt to execution context, optimize peaks and tails, preserve semantics, verify independently, test real journeys, generalize repeated solutions, distinguish evidence from claims.* **Работать до результата.**
+
+Языки: важны **RU и EN** по умолчанию (как в StP), остальные (KR/JP) можно грузить лениво.
+
+---
+
+## 5. План продолжения (Analogue)
+
+1. Собрать проект Ren'Py 8.6.2 из `extracted_game` + `.rpy` из `sorry_about_this` + декомпилированный/реконструированный RU; портировать 6.13-API (Translator/.rpt шим, `im.*`, `Frame`, SL1-screens → проверить совместимость, `renpy.demo_mode`, steam/webbrowser/resolution стабы). Вырезать `input_kr`, Steam, мёртвое.
+2. `renpy.sh compile` (SDK) до зелёного lint; прогнать локально.
+3. Билдер `/Volumes/Untitled/Analogue/build_analogue_sota.py` по образцу milkoutside: аудит ссылок → dead-asset elimination; картинки нативно lossless WebP (без даунскейла!), кропы выражений персонажей; аудио → `.m4a` стрим + Opus SFX; шрифты сабсет + ленивые KR/JP; `start.zip.gz` + `index.json.gz` + `art.bin`.
+4. Клиент `network_s3test/analogue/` из `milkoutside/` (общий `engine/`, `lib/hf-transport.js`, HUD, автосейв, fullscreen/landscape, 1024×640 stage); добавить карточку в `index.html` (+ обложка в `covers/`, если есть исходник).
+5. Замеры (cold/warm start, WASM/GPU/PCM пики, рост памяти за прохождение), Playwright Chromium+WebKit desktop+iPhone viewport, реальные журни (смена языка RU/EN, сейв/Continue, концовки).
+6. `sync_hf.py analogue` → push → проверка live на `branchstate.com/analogue/` → отчёт с цифрами.
+
+---
+
+## 6. Правила работы (из сессии)
+
+- Отвечать кратко по-русски, цифры из реальных замеров, не утверждать непроверенное.
+- Верифицировать UI/рендер эмпирически (Playwright + скриншоты, смотреть их глазами) перед заявлением «готово».
+- Не трогать оригиналы игр (zip/run/папки), работать в `work/`, `extracted_game/`, `sota_*`.
+- Чистить `._*` перед commit/push, сохранять `CNAME`, сайт чисто статический (Pages + HF).
+- Никогда не коммитить секреты/токены в публичный `spireslayer/network_s3test`.
+- Upstash держать чистым.

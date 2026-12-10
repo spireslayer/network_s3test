@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+  <title>Analogue: A Hate Story</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Analogue">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://huggingface.co" crossorigin>
+  <link rel="preconnect" href="https://us.aws.cdn.hf.co" crossorigin>
+  <style>
+    html { background: #000; font-family: system-ui, -apple-system, sans-serif; }
+    body, html {
+      position: fixed; inset: 0; width: 100%; height: 100%; height: 100dvh;
+      overflow: hidden; overscroll-behavior: none; margin: 0; background: #000;
+      -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    }
+    body {
+      display: grid; place-items: center;
+      --safe-x: calc(env(safe-area-inset-left) + env(safe-area-inset-right));
+      --safe-y: calc(env(safe-area-inset-top) + env(safe-area-inset-bottom));
+    }
+    #stage {
+      position: relative;
+      width: min(calc(100vw - var(--safe-x)), calc((100dvh - var(--safe-y)) * 16 / 10));
+      height: min(calc(100dvh - var(--safe-y)), calc((100vw - var(--safe-x)) * 10 / 16));
+      aspect-ratio: 16 / 10;
+      max-width: 100%; max-height: 100%;
+      overflow: hidden; background: #000;
+    }
+    #canvas, #overlayDiv {
+      position: absolute !important; inset: 0 !important;
+      width: 100% !important; height: 100% !important; border: 0 none;
+    }
+    #canvas { background: #000; touch-action: none; display: block; }
+    #canvas:focus, #canvas:focus-visible { outline: none; }
+    #overlayDiv { pointer-events: none; }
+    #overlayDiv > * { pointer-events: auto; }
+    .visible { visibility: visible; opacity: 1.0; transition: opacity .1s linear; }
+    .hidden { visibility: hidden; opacity: 0; transition: visibility 0s .25s, opacity .25s linear; pointer-events: none; }
+    #statusDiv { display: none !important; }
+    #ContextContainer { display: none !important; }
+    #presplash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+
+
+    #inputDiv {
+      position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 40;
+      width: min(520px, calc(100vw - 24px)); padding: 16px 18px; box-sizing: border-box;
+      background: rgba(4, 8, 12, 0.96); border: 2px solid #3d6f8f; border-radius: 6px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.85);
+    }
+    #inputPrompt { color: #7fb3d5; font-size: 16px; margin: 0 0 10px; line-height: 1.35; }
+    #inputForm { display: flex; gap: 8px; align-items: center; }
+    #inputText {
+      flex: 1; min-width: 0; font-size: 18px; padding: 9px 11px; box-sizing: border-box;
+      background: #050a0e; color: #e5f0f8; border: 1px solid #3d6f8f; border-radius: 4px; outline: none;
+    }
+    #inputText:focus { border-color: #7fb3d5; }
+    #inputSubmit {
+      flex: 0 0 auto; min-height: 42px; padding: 0 16px; border-radius: 4px;
+      border: 1px solid #3d6f8f; background: #1d3a4d; color: #eaf4fa;
+      font: 600 15px/1 system-ui, sans-serif; cursor: pointer;
+    }
+    #inputSubmit:hover, #inputSubmit:active { background: #3d6f8f; }
+
+    /* Native keyboard bridge for the in-game terminal (touch devices) */
+    #bs-kbd {
+      position: fixed; left: 50%; top: max(6px, env(safe-area-inset-top)); transform: translateX(-50%); z-index: 41;
+      width: min(560px, calc(100vw - 110px)); display: flex; gap: 6px; padding: 6px; box-sizing: border-box;
+      background: rgba(4, 8, 12, 0.94); border: 1px solid #3d6f8f; border-radius: 8px;
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
+    }
+    #bs-kbd[hidden] { display: none; }
+    #bs-kbd-input {
+      flex: 1; min-width: 0; font: 16px/1.2 ui-monospace, Menlo, monospace; padding: 8px 10px;
+      background: #050a0e; color: #e5f0f8; border: 1px solid #3d6f8f; border-radius: 5px; outline: none;
+    }
+    #bs-kbd-input:focus { border-color: #7fb3d5; }
+    #bs-kbd button {
+      flex: 0 0 auto; min-width: 46px; border-radius: 5px; border: 1px solid #3d6f8f;
+      background: #1d3a4d; color: #eaf4fa; font: 600 15px/1 system-ui, sans-serif;
+    }
+
+    #rotate-overlay {
+      position: fixed; inset: 0; z-index: 25; display: grid; place-items: center;
+      padding: 1.5rem; background: #05080b; color: #e6f0f6; text-align: center;
+    }
+    #rotate-overlay[hidden] { display: none; }
+    .rotate-card { display: flex; flex-direction: column; align-items: center; gap: 14px; max-width: 300px; }
+    .rotate-icon {
+      width: 56px; height: 56px; color: #66b3dd;
+      animation: rotatePhone 2.2s ease-in-out infinite;
+    }
+    @keyframes rotatePhone {
+      0%, 20% { transform: rotate(0deg); }
+      55%, 80% { transform: rotate(-90deg); }
+      100% { transform: rotate(0deg); }
+    }
+    .rotate-title { margin: 0; font-size: 1.15rem; font-weight: 650; }
+    .rotate-sub { margin: 0; font-size: 0.88rem; color: #8aa3b3; line-height: 1.4; }
+    #rotate-status { margin: 0; font-size: 0.82rem; color: #5f8aa6; min-height: 1.2em; }
+
+    #boot-overlay {
+      position: fixed; inset: 0; z-index: 20; display: grid; place-items: center;
+      padding: 1.25rem; background: #000; color: #cfe3ef; text-align: center;
+      transition: opacity 220ms ease;
+    }
+    #boot-overlay[hidden] { display: none; }
+    #boot-overlay h1 { margin: 0; font-size: clamp(1.3rem, 4.2vw, 2.1rem); font-weight: 650; letter-spacing: 0.02em; }
+    #boot-message { color: #8aa3b3; font-size: 0.92rem; margin: 0.65rem 0 0; }
+    #boot-retry {
+      margin-top: 1rem; border-radius: 6px; border: 1px solid #3d6f8f; min-height: 40px; padding: 0.5rem 1.2rem;
+      color: #eaf4fa; background: #1d3a4d; font: inherit; font-weight: 600; cursor: pointer;
+    }
+    #ios-hint { font-size: 0.78rem; color: #6f8796; margin-top: 0.9rem; }
+
+    .hud-btn {
+      position: fixed; z-index: 30; height: 34px; min-width: 34px; padding: 0 9px;
+      border-radius: 8px; border: 1px solid rgba(102,179,221,0.32);
+      background: rgba(6,10,14,0.62); color: rgba(228,240,248,0.88);
+      font: 600 15px/1 system-ui, -apple-system, sans-serif; cursor: pointer;
+      opacity: 0.48; transition: opacity .15s, border-color .15s; backdrop-filter: blur(5px);
+      display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
+    }
+    .hud-btn:hover, .hud-btn:active { opacity: 0.96; border-color: rgba(102,179,221,0.75); }
+    .hud-btn[hidden] { display: none; }
+    #home-btn { top: max(8px, env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left)); font-size: 14px; }
+    #hud-right {
+      position: fixed; top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right));
+      z-index: 30; display: flex; gap: 6px;
+    }
+    #hud-right .hud-btn { position: static; }
+
+    #diag-panel {
+      position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 42px); right: max(8px, env(safe-area-inset-right));
+      z-index: 35; width: min(360px, calc(100vw - 16px)); max-height: 74dvh; overflow: auto;
+      padding: 12px; border-radius: 10px; background: rgba(6, 10, 14, 0.94);
+      border: 1px solid rgba(102,179,221,0.38); color: #e0eaf0;
+      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; backdrop-filter: blur(8px);
+    }
+    #diag-panel[hidden] { display: none; }
+    #diag-stats { margin: 0 0 10px; white-space: pre-wrap; word-break: break-word; }
+    .diag-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .diag-actions button {
+      border-radius: 6px; border: 1px solid rgba(102,179,221,0.42); background: rgba(61,111,143,0.2);
+      color: #eaf4fa; font: 600 12px/1 system-ui, sans-serif; padding: 7px 10px; cursor: pointer;
+    }
+    .diag-actions button:hover { background: rgba(61,111,143,0.42); }
+    #diag-json {
+      width: 100%; height: 150px; margin-top: 8px; padding: 6px; box-sizing: border-box;
+      border-radius: 6px; border: 1px solid rgba(102,179,221,0.28); background: #04070a;
+      color: #b6cad6; font: 11px/1.35 ui-monospace, monospace; resize: vertical;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+    <div id="overlayDiv"></div>
+    <div id="presplash"></div>
+  </div>
+
+  <form id="bs-kbd" hidden autocomplete="off">
+    <input id="bs-kbd-input" type="text" inputmode="text" enterkeyhint="send" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="&gt; команда…" aria-label="Ввод в терминал">
+    <button type="submit" aria-label="Enter">⏎</button>
+  </form>
+
+  <section id="rotate-overlay" hidden aria-live="polite">
+    <div class="rotate-card">
+      <svg class="rotate-icon" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="20" y="8" width="24" height="44" rx="4"/>
+        <line x1="29" y1="46" x2="35" y2="46"/>
+        <path d="M12 24a18 18 0 0 1 6-10"/>
+        <polyline points="14 10 18 14 13 16"/>
+      </svg>
+      <p class="rotate-title">Поверните телефон горизонтально</p>
+      <p class="rotate-sub">Горизонтальный режим 16:10 — исходные пропорции игры и чёткий текст</p>
+      <p id="rotate-status"></p>
+    </div>
+  </section>
+
+  <section id="boot-overlay" aria-live="polite">
+    <div>
+      <h1>Analogue: A Hate Story</h1>
+      <p id="boot-message">Загрузка…</p>
+      <button id="boot-retry" type="button" hidden>Повторить</button>
+      <p id="ios-hint" hidden>На iPhone: «Поделиться → На экран Домой» для полного экрана</p>
+    </div>
+  </section>
+
+  <a id="home-btn" class="hud-btn" href="../" title="К выбору игр" aria-label="К выбору игр">←</a>
+  <div id="hud-right">
+    <button id="fs-btn" class="hud-btn" type="button" title="Полный экран" aria-label="Полный экран" hidden>⛶</button>
+    <button id="diag-btn" class="hud-btn" type="button" title="Диагностика (F12 / \)" aria-label="Диагностика">ⓘ</button>
+  </div>
+
+  <aside id="diag-panel" hidden>
+    <pre id="diag-stats"></pre>
+    <div class="diag-actions">
+      <button id="diag-copy" type="button">Copy JSON</button>
+      <button id="diag-close" type="button">Close</button>
+    </div>
+    <textarea id="diag-json" readonly hidden></textarea>
+  </aside>
+
+  <div id="statusDiv" class="hidden"><div id="statusTextDiv"></div><progress id="statusProgress" value="0" max="100"></progress></div>
+  <div id="inputDiv" class="hidden">
+    <form id="inputForm">
+      <div id="inputPrompt"></div>
+      <input id="inputText" type="text" autocomplete="off">
+      <button id="inputSubmit" type="submit">OK</button>
+    </form>
+  </div>
+  <div id="ContextContainer"><a id="ContextButton">&#8801;</a><div id="ContextMenu" style="display:none"></div></div>
+
+  <script src="./gpu.js?v=r1"></script>
+  <script type="module" src="./boot.js?v=r1"></script>
+</body>
+</html>

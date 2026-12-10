@@ -27,6 +27,7 @@ STP_MOB = Path("/Volumes/Untitled/.stp-audit3/play/dist-r2-mobile/bucket/objects
 VA11_SITE = Path("/Volumes/Untitled/va11halla/sota/site")
 MILK_OUT = Path("/Volumes/Untitled/milk/sota_out")
 MILKOUT_OUT = Path("/Volumes/Untitled/milkoutside/sota_out")
+ANALOGUE_OUT = Path("/Volumes/Untitled/Analogue/port/sota_out")
 
 
 def link(src: Path, dst: Path):
@@ -187,18 +188,28 @@ def stage_milkoutside(out: Path):
     return write_release_manifest(out, "milkoutside", "milkout-sota-r3")
 
 
+def stage_analogue(out: Path):
+    for name in ("index.json.gz", "renpy.wasm.gz", "renpy.data.gz", "start.zip.gz", "stdlib-extra.zip"):
+        link(ANALOGUE_OUT / name, out / name)
+    for shard in ("art.bin", "omake.bin", "audio.bin", "locale.bin"):
+        link(ANALOGUE_OUT / "media" / shard, out / "media" / shard)
+    rel = json.loads((ANALOGUE_OUT / "release.json").read_text("utf-8"))
+    return write_release_manifest(out, "analogue", rel.get("build", "analogue-sota-r1"))
+
+
 STAGERS = {
     "tinybunny": stage_tinybunny,
     "slaytheprincess": stage_slaytheprincess,
     "va11halla": stage_va11halla,
     "milk": stage_milk,
     "milkoutside": stage_milkoutside,
+    "analogue": stage_analogue,
 }
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("target", choices=["all", "tinybunny", "slaytheprincess", "va11halla", "milk", "milkoutside"])
+    ap.add_argument("target", choices=["all", *STAGERS])
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
