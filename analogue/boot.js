@@ -436,6 +436,7 @@ function installDelivery() {
     for (let attempt = 0; ; attempt++) {
       try {
         const data = await fetchEntry(job.path);
+        await waitFS();  // speculative fetches can finish before the engine has created its FS
         if (data) {
           const file = fsPath(job.path);
           FS.mkdirTree(file.slice(0, file.lastIndexOf("/")));
@@ -462,6 +463,7 @@ function installDelivery() {
   window.tinyEnsure = (path, kind, urgent) => {
     if (typeof FS !== "undefined" && FS.analyzePath(fsPath(path)).exists) return;
     let j = jobs.get(path);
+    if (j?.error) { jobs.delete(path); j = null; }  // a failed fetch is retried on the next request
     if (!j) { j = { path, kind, urgent }; jobs.set(path, j); }
     if (urgent) j.urgent = true;
     pump();
