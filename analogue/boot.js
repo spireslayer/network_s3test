@@ -8,8 +8,8 @@ import {
 } from "../lib/hf-transport.js";
 
 // Analogue: A Hate Story — Ren'Py 6.13 -> 8.6.2 web port (Branchstate).
-const BUILD = "analogue-sota-r1";
-const V = "r1";
+const BUILD = "analogue-sota-r2";
+const V = "r2";
 const CACHE_NAME = "analogue-" + BUILD;
 const STAGE_AW = 16, STAGE_AH = 10;           // 1024x640
 const GAME_W = 1024, GAME_H = 640;
@@ -458,14 +458,23 @@ function installDelivery() {
       }
     }
   }
+  // Bounded speculation: urgent requests get all 4 slots first; speculative (prefetch) jobs run one
+  // at a time and only while nothing urgent is waiting.
+  let activeSpec = 0;
   function pump() {
     while (active < 4) {
       const queued = [...jobs.values()].filter(j => !j.started && !j.error);
-      const job = queued.find(j => j.urgent) || queued[0];
+      let job = queued.find(j => j.urgent);
+      if (!job) {
+        if (activeSpec >= 1) return;
+        job = queued[0];
+      }
       if (!job) return;
-      active++; job.started = true;
+      const spec = !job.urgent;
+      active++; if (spec) activeSpec++;
+      job.started = true;
       run(job).then(() => jobs.delete(job.path), err => { job.error = err; diagnostics.errors.push(job.path + " " + err); })
-        .finally(() => { active--; pump(); });
+        .finally(() => { active--; if (spec) activeSpec--; pump(); });
     }
   }
   window.tinyEnsure = (path, kind, urgent) => {
