@@ -175,7 +175,7 @@ Known limits:
 - Local headless WebKit hangs on `newPage` (environment). Mobile was checked with Chromium iPhone emulation; real Safari still needs checking.
 - Cold critical path is ~13 MB: shared engine 8.8 MB plus start.zip 4.4 MB. The next lever is a cross-game shared engine-core zip.
 
-## Roadwarden (live: https://branchstate.com/roadwarden/, build roadwarden-r1)
+## Roadwarden (live: https://branchstate.com/roadwarden/, build roadwarden-r2, RU/EN)
 
 Source: `/Volumes/Untitled/roadwarden/Roadwarden.zip` (GOG 1.2.0, Ren'Py 7.5.2, 1920x1080, English only), unzipped
 into `roadwarden/work/orig` and never modified. First game on the **shared platform modules** (no per-game client code):
@@ -216,5 +216,32 @@ Measured (live, Playwright, LTE 20 Mbit/70 ms, cold):
 Touch: the game's own UI covers every action (Settings / Q.Save / Q.Load / Archive in the right panel; all viewports
 `draggable True`). Its text is about 10 CSS px on a 390-px-high phone (the game has no font-size option). It is readable but small.
 
-Known limits: English only (no RU in the archive); audio has no edge fallback (HF only); real iPhone Safari not checked
+r2 (11.12): Russian + language switch, native-grid textures, iOS audio heal.
+- RU source: `/Volumes/Untitled/Soap/Roadwarden.zip` (community full-.rpy translation, CRLF, + pymorphy2 for horse-name
+  declension), unzipped to `roadwarden/work/ru/game`, never modified. `build_roadwarden.py` stages it as `sota_work/project-ru`
+  (non-script files are symlinks to the EN project; exFAT has no hard links), applies the same option patches, compiles.
+- `tiny_bunny/port/src/bs_names.py`: copies EN statement names onto structurally matched RU statements
+  (SequenceMatcher over type+label/target/who/arity keys). 119,131 of 119,134 matched, so saves, rollback and
+  persistent seen-data work across languages. `bs_i18n.py`: EN->RU map of 5,601 strings assigned to variables
+  (`$ description_x = "..."`), shipped as `i18n/en-ru.json` in extra.bin and only fetched when a save changes language.
+- Per language: `start(-ru).zip.gz`, `index(-ru).json.gz`, `media/scripts(-ru).bin`; art/extra/streams/engine shared.
+  Client: `cfg.langs`, `?lang=` > localStorage `roadwarden-lang` > navigator.language (ru/be/uk/kk -> RU).
+  Asset Cache Storage keys include the shard (otherwise RU and EN share `areas/x.rpyc` keys: that was a real bug).
+- Switch: HUD button sets `window.bsLangSwitch`; a periodic callback saves slot `_bs_lang` (only in game, not main menu),
+  `save_persistent`, `FS.syncfs`; the page reloads; at `main_menu_screen` the new language loads the slot, converts store
+  strings (`bs_save_lang`), deletes the slot. Verified RU scene -> EN same scene -> RU.
+- pymorphy2 (dict 14.7 MB) is lazy: `_bs/morph-ru.zip` (7.9 MB, in `media/morph-ru.bin`) is prefetched when the
+  horse-name prompt opens and loaded on first decline. `inspect.getargspec` is patched for Python 3.12. Results are memoized
+  in persistent; "Содал" is declined at build time. `?morphtest` checks it end to end (278 ms locally).
+- Native-grid textures: NN images (k=2..8) are uploaded at native size and drawn through the engine's oversample path with
+  the `bs.nn` shader, which reproduces bilinear sampling of the k-upscaled texture exactly. `?nnlegacy` gives the CPU path.
+  1920x1200: 0 differing pixels in every channel. 1280x800: max channel diff 1/255. WASM 296 -> 201 MiB, GPU peak 131 -> 109 (desktop);
+  iPhone emulation in game: WASM 179 MiB, GPU peak 88.
+- iOS audio: `sx_heal` resumes the AudioContext and re-plays paused stream elements on pointerdown/touchend/keydown and
+  on visibilitychange. `bsAudioTestInterrupt()` simulates the interruption. Verified: 0 streams/suspended, then a tap gives 1/running at the same position.
+- HUD: `#hud-right` stacks vertically when the viewport is wider than 16:9, so the phone buttons sit in the side bar and do not cover the game's Settings.
+- Remaining GPU: six full-screen overlays (confirmrest*, game_menu, splashscreen, mapbase) at 7.9 MiB each are
+  predicted by screens. The confirmrest ones are exact k=2 NN with x-phase 1, so a phase-aware NN could save about 24 MiB (not done).
+
+Known limits: audio has no edge fallback (HF only); real iPhone Safari not checked
 (local headless WebKit still hangs before `newPage`, as with Analogue).

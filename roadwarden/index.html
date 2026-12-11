@@ -136,6 +136,8 @@
       z-index: 30; display: flex; gap: 6px;
     }
     #hud-right .hud-btn { position: static; }
+    /* wider than the 16:9 stage (phones in landscape): the free space is at the sides, stack there */
+    @media (min-aspect-ratio: 16/9) { #hud-right { flex-direction: column; } }
 
     #diag-panel {
       position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 42px); right: max(8px, env(safe-area-inset-right));
@@ -192,6 +194,7 @@
 
   <a id="home-btn" class="hud-btn" href="../" title="К выбору игр" aria-label="К выбору игр">←</a>
   <div id="hud-right">
+    <button id="lang-btn" class="hud-btn" type="button" title="Язык / Language" aria-label="Язык / Language" hidden>EN</button>
     <button id="fs-btn" class="hud-btn" type="button" title="Полный экран" aria-label="Полный экран" hidden>⛶</button>
     <button id="diag-btn" class="hud-btn" type="button" title="Диагностика (F12 / \)" aria-label="Диагностика">ⓘ</button>
   </div>
@@ -216,6 +219,6 @@
   <div id="ContextContainer"><a id="ContextButton">&#8801;</a><div id="ContextMenu" style="display:none"></div></div>
 
   <script src="../lib/bs-gpu.js?v=1"></script>
-  <script type="module" src="./boot.js?v=r2"></script>
+  <script type="module" src="./boot.js?v=r3"></script>
 </body>
 </html>

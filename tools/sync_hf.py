@@ -201,15 +201,15 @@ def stage_analogue(out: Path):
 def stage_roadwarden(out: Path):
     """Boot files + shards + one file per streamed track (audio/**.m4a, played by URL with Range)."""
     # renpy.wasm.gz / renpy.data.gz come from the shared _engine/<v>/ (see stage_engine)
-    for name in ("index.json.gz", "start.zip.gz", "renpy.js.gz", "renpy-pre.js.gz"):
+    for name in ("index.json.gz", "start.zip.gz", "index-ru.json.gz", "start-ru.zip.gz", "renpy.js.gz", "renpy-pre.js.gz"):
         link(ROADWARDEN_OUT / name, out / name)
-    for shard in ("art.bin", "scripts.bin", "extra.bin"):
+    for shard in ("art.bin", "scripts.bin", "extra.bin", "scripts-ru.bin", "morph-ru.bin"):
         link(ROADWARDEN_OUT / "media" / shard, out / "media" / shard)
     for p in sorted((ROADWARDEN_OUT / "audio").rglob("*.m4a")):
         if not p.name.startswith("._"):
             link(p, out / p.relative_to(ROADWARDEN_OUT))
     rel = json.loads((ROADWARDEN_OUT / "release.json").read_text("utf-8"))
-    return write_release_manifest(out, "roadwarden", rel.get("build", "roadwarden-r1"))
+    return write_release_manifest(out, "roadwarden", rel.get("build", "roadwarden-r2"))
 
 
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "engine"
