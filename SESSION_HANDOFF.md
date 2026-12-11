@@ -251,8 +251,12 @@ r3 (12.12): run-grid textures (memory).
 - Runtime: `im.bs_grid` table (`@@GRID@@`), `Cache.get` turns off optimize_bounds, `_make_render` gives Render(W,H) with a scale
   matrix + `bs.grid` shader (GLSL 300 texelFetch through the maps, 4-tap bilinear emulation of the full image). Surface
   consumers / `?nnlegacy` get `bs_grid_expand` (CPU fills). Only Roadwarden calls `encode_image`/`im_py`.
-- Verified against `?nnlegacy`: 0 differing pixels at 1920 (rest screens, map, layoutfull, settings, game, title layers 2-5,
-  logo, cave); 1280: max 1/255 (same as the r2 NN path). `?verifynn` 32/32; CPU path sha 4/4 on NN->grid images.
+- Verified against `?nnlegacy`: 0 differing pixels at 1920 (rest screens warrior/mage, settings/save, game, title layers 2-5,
+  logo, cave, and shown directly: game_menu overlay, mapbase, mapbase+parts composition, eudociaoverlay, layoutfull,
+  confirmrest, splashscreen, a worldmap area picture); 1280: max 1/255 (same as the r2 NN path). `?verifynn` 32/32;
+  CPU path sha 4/4 on NN->grid images. The real map screen is not reachable in the prologue (not checked as a screen).
+  Test hook caveat: `renpy.show_screen` from `bsPyEval` does not appear without an interaction restart; show images with
+  `renpy.show("bstest", what=Transform(path), layer="screens", zorder=1000)` instead (a bare string `what` crashes).
 - Measured at 1920 desktop in game: WASM 262 (legacy) / 201 (r2) -> 160 MiB; resident GPU 100 / ~86 -> 21 MiB; GPU peak
   131 / 109 -> 53 MiB. iPhone emulation RU in game: WASM 157, GPU 21, peak 53. Title 60 fps.
 - The remaining GPU peak is transient: dissolve transitions render old+new screens to 1920x1080 textures (already capped at
@@ -260,6 +264,12 @@ r3 (12.12): run-grid textures (memory).
 - image_cache_size_mb (128/64) is a limit, not a reservation: resident textures are ~21 MiB, so lowering it saves nothing.
 - R8/palette and createImageBitmap not done: resident textures are 21 MiB total and 6.5 Mpx are decoded up to the menu;
   gl2 uploads only RGBA from Cython.
+- Delivery (bs-renpy-boot.js v4): at the menu Ren'Py prediction queues ~250 images as speculative jobs at the same time the
+  bulk art.bin (2.2 MB) download starts; the old queue then fetched them one Range request at a time for ~50 s even after
+  the pack had unpacked them (live LTE: 509 requests). Now: unpacked shard bytes stay in `packBufs` (files Ren'Py unlinks
+  are re-served from memory), queued jobs whose file exists are dropped, speculative jobs wait for an in-flight pack,
+  and queued neighbours in one shard share a Range request (gap <= 64 KiB, span <= 1 MiB, <= 64 files).
+  Real HF + LTE: 509 -> 2 art requests; with `?nobulk` 528 -> 17 (15 batches). Screens identical.
 - Test hooks with `?bsprof`: `window.bsPyEval = "<python>"` (runs in the store), `window.bsDecodes` (file, w, h, heap),
   `window.bsDumpImcache=1`. bs-gpu.js: `bsTextureList()`, `bsPeakTextures()`, `bsFboMemory()`.
 

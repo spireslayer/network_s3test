@@ -1,5 +1,5 @@
 // Roadwarden — Ren'Py 7.5 -> 8.6.2 web port (Branchstate). All runtime logic lives in the shared library.
-import { boot } from "../lib/bs-renpy-boot.js?v=3";
+import { boot } from "../lib/bs-renpy-boot.js?v=4";
 
 boot({
   game: "roadwarden",
