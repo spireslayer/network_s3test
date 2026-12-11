@@ -189,7 +189,7 @@ def stage_milkoutside(out: Path):
 
 
 def stage_analogue(out: Path):
-    for name in ("index.json.gz", "renpy.wasm.gz", "renpy.data.gz", "start.zip.gz", "stdlib-extra.zip"):
+    for name in ("index.json.gz", "renpy.wasm.gz", "renpy.data.gz", "start.zip.gz", "stdlib-extra.zip", "renpy.js.gz", "renpy-pre.js.gz"):
         link(ANALOGUE_OUT / name, out / name)
     for shard in ("art.bin", "omake.bin", "audio.bin", "locale.bin"):
         link(ANALOGUE_OUT / "media" / shard, out / "media" / shard)

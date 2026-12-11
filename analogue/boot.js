@@ -5,17 +5,17 @@ import {
   hfFetchGzResponse,
   hfFetchGzJson,
   hfCompileWasmGz,
-} from "../lib/hf-transport.js";
+} from "../lib/hf-transport.js?v=wd1";
 
 // Analogue: A Hate Story — Ren'Py 6.13 -> 8.6.2 web port (Branchstate).
-const BUILD = "analogue-sota-r2";
-const V = "r2";
+const BUILD = "analogue-sota-r3";
+const V = "r3";
 const CACHE_NAME = "analogue-" + BUILD;
 const STAGE_AW = 16, STAGE_AH = 10;           // 1024x640
 const GAME_W = 1024, GAME_H = 640;
 
 const params = new URLSearchParams(location.search);
-const USE_HF_BOOT = Boolean(params.get("hf")) || params.get("boot") === "hf";
+const USE_HF_BOOT = params.get("boot") === "hf";
 const HF_BASE = params.get("hf")
   ? new URL(params.get("hf").replace(/\/?$/, "/") + "analogue/", location.href).href
   : getHfBase("analogue/");
@@ -209,7 +209,8 @@ addEventListener("pagehide", syncSavesToIDB);
 const diagnostics = {
   session: "analogue-" + Date.now().toString(36),
   build: BUILD,
-  bootOrigin: USE_HF_BOOT ? "hf" : "edge-same-origin",
+  get bootOrigin() { return primaryOrigin; },
+  origins: {},
   boot: performance.now(),
   currentLabel: "boot",
   artPack: "pending",
@@ -258,7 +259,7 @@ function snapshot() {
   const marks = {};
   for (const [k, ms] of diagnostics.marks) marks[k] ??= ms;
   return {
-    session: diagnostics.session, build: BUILD, bootOrigin: diagnostics.bootOrigin,
+    session: diagnostics.session, build: BUILD, bootOrigin: diagnostics.bootOrigin, origins: diagnostics.origins,
     browser: navigator.userAgent.slice(0, 180), viewport: [innerWidth, innerHeight, devicePixelRatio],
     scene: diagnostics.currentLabel, artPack: diagnostics.artPack, saves: lastSaveSync, marks,
     memory: {
@@ -314,20 +315,61 @@ function failBoot(error) {
 window.tinyStartError = failBoot;
 bootRetry?.addEventListener("click", () => location.reload());
 
-// ---------------- Delivery: same-origin edge for boot + art, HF Range for the rest ----------------
+// ---------------- Delivery: two independent origins ----------------
+// "hf"   = Hugging Face bucket (AWS CloudFront) — primary, holds every file.
+// "edge" = this site (GitHub Pages / Fastly) — optional mirror of the boot files only.
+// Fastly and Cloudflare are throttled in some networks (RU), so nothing on the critical path depends on
+// the edge: each boot download runs on the primary origin under a watchdog (stall / too slow) and
+// switches to the other origin; the switch is remembered for later visits.
 const hfUrl = name => new URL(name, HF_BASE).href;
-const bootAssetUrl = name => {
-  if (USE_HF_BOOT) return hfUrl(name);
-  if (name === "renpy.wasm.gz" || name === "renpy.data.gz") return new URL("engine/" + name + "?v=r3", rootScope).href;
-  if (name === "start.zip.gz" || name === "index.json.gz") return new URL("boot/" + name + "?v=" + V, scope).href;
-  if (name === "media/art.bin") return new URL("boot/art.bin?v=" + V, scope).href;
-  return hfUrl(name);
+const EDGE_NAMES = {
+  "renpy.wasm.gz": () => new URL("engine/renpy.wasm.gz?v=r3", rootScope).href,
+  "renpy.data.gz": () => new URL("engine/renpy.data.gz?v=r3", rootScope).href,
+  "start.zip.gz": () => new URL("boot/start.zip.gz?v=" + V, scope).href,
+  "index.json.gz": () => new URL("boot/index.json.gz?v=" + V, scope).href,
+  "media/art.bin": () => new URL("boot/art.bin?v=" + V, scope).href,
+  "renpy.js.gz": () => new URL("boot/renpy.js.gz?v=" + V, scope).href,
+  "renpy-pre.js.gz": () => new URL("boot/renpy-pre.js.gz?v=" + V, scope).href,
 };
+const ORIGIN_KEY = "bs-boot-origin";
+const ORIGIN_TTL = 3 * 864e5;
+function initialOrigin() {
+  if (USE_HF_BOOT) return "hf";
+  if (params.get("boot") === "edge") return "edge";
+  try {
+    const o = JSON.parse(localStorage.getItem(ORIGIN_KEY) || "null");
+    if (o && (o.o === "hf" || o.o === "edge") && Date.now() - o.t < ORIGIN_TTL) return o.o;
+  } catch {}
+  return "hf";
+}
+let primaryOrigin = initialOrigin();
+const urlFor = (origin, name) => origin === "edge" && EDGE_NAMES[name] ? EDGE_NAMES[name]() : hfUrl(name);
+const watchdog = () => ({ stallMs: 8000, graceMs: 5000, minBps: 64 * 1024 });
+// fn(url, watchdog|null) must fully settle (buffer) its download, so a failure is seen here.
+async function viaOrigins(name, fn) {
+  const first = primaryOrigin;
+  const wd = watchdog();
+  try {
+    const r = await fn(urlFor(first, name), wd);
+    diagnostics.origins[name] = first;
+    return r;
+  } catch (err) {
+    if (!EDGE_NAMES[name]) throw err;
+    const second = first === "hf" ? "edge" : "hf";
+    diagnostics.origins[name] = second + " (" + first + ": " + (wd.tripped ? wd.reason : String(err.message || err).slice(0, 60)) + ")";
+    if (primaryOrigin === first) {
+      primaryOrigin = second;
+      try { localStorage.setItem(ORIGIN_KEY, JSON.stringify({ o: second, t: Date.now() })); } catch {}
+    }
+    return fn(urlFor(second, name), null);
+  }
+}
+const gzBytes = (name, priority = "high") => viaOrigins(name, async (url, wd) =>
+  new Uint8Array(await (await hfFetchGzResponse(url, "application/octet-stream", { cacheName: CACHE_NAME, priority, watchdog: wd || undefined })).arrayBuffer()));
 
 let catalogP = null;
 function getCatalog() {
-  catalogP ??= hfFetchGzJson(bootAssetUrl("index.json.gz"), { cacheName: CACHE_NAME, priority: "high" })
-    .catch(() => hfFetchGzJson(hfUrl("index.json.gz"), { cacheName: CACHE_NAME, priority: "high" }));
+  catalogP ??= gzBytes("index.json.gz").then(b => JSON.parse(new TextDecoder().decode(b)));
   return catalogP;
 }
 function loadScript(url) {
@@ -357,10 +399,11 @@ async function unpackShard(shard, url, label) {
     const hit = cache && await cache.match(key).catch(() => null);
     if (hit) { buf = new Uint8Array(await hit.arrayBuffer()); fromCache = true; }
     if (!buf) {
-      let resp = await hfFetch(url, { priority: "low", signal: AbortSignal.timeout(60000) }).catch(() => null);
-      if (!resp?.ok) resp = await hfFetch(hfUrl(shard), { priority: "low", signal: AbortSignal.timeout(60000) });
-      if (!resp.ok) throw new Error(shard + " HTTP " + resp.status);
-      buf = new Uint8Array(await resp.arrayBuffer());
+      buf = await viaOrigins(shard, async (u, wd) => {
+        const resp = await hfFetch(u, { priority: "low", watchdog: wd || undefined, signal: wd ? undefined : AbortSignal.timeout(120000) });
+        if (!resp.ok) throw new Error(shard + " HTTP " + resp.status);
+        return new Uint8Array(await resp.arrayBuffer());
+      });
       diagnostics.netReqs++; diagnostics.netBytes += buf.byteLength;
       cache?.put(key, new Response(buf, { headers: { "Content-Type": "application/octet-stream" } })).catch(() => {});
     }
@@ -430,8 +473,7 @@ function installDelivery() {
       diagnostics.downloads.push([path, 200, Math.round(performance.now() - t0), data.byteLength, "cache"]);
       return data;
     }
-    const url = shard === "media/art.bin" ? bootAssetUrl(shard) : hfUrl(shard);
-    const resp = await hfFetchRange(url, off, off + len - 1, { signal: AbortSignal.timeout(30000) });
+    const resp = await viaOrigins(shard, (u, wd) => hfFetchRange(u, off, off + len - 1, { signal: AbortSignal.timeout(wd ? 12000 : 30000) }));
     const data = new Uint8Array(await resp.arrayBuffer());
     diagnostics.netReqs++; diagnostics.netBytes += data.byteLength;
     diagnostics.downloads.push([path, resp.status, Math.round(performance.now() - t0), data.byteLength]);
@@ -489,7 +531,7 @@ function installDelivery() {
     diagnostics.currentLabel = String(name);
     diagnostics.labels.push([name, Math.round(performance.now() - diagnostics.boot), window.HEAPU8?.byteLength || 0]);
     if (bootOverlay && !bootOverlay.hidden) { bootOverlay.hidden = true; mark("ready"); }
-    unpackShard("media/art.bin", bootAssetUrl("media/art.bin"), "artPack");
+    unpackShard("media/art.bin", null, "artPack");
   };
 }
 
@@ -498,14 +540,14 @@ async function launch() {
   installDelivery();
   setStatusText("Загрузка…");
 
-  const wasmP = hfCompileWasmGz(bootAssetUrl("renpy.wasm.gz"), { cacheName: CACHE_NAME, priority: "high" })
-    .catch(() => hfCompileWasmGz(hfUrl("renpy.wasm.gz"), { cacheName: CACHE_NAME, priority: "high" }));
-  const dataP = hfFetchGzResponse(bootAssetUrl("renpy.data.gz"), "application/octet-stream", { cacheName: CACHE_NAME, priority: "high" })
-    .catch(() => hfFetchGzResponse(hfUrl("renpy.data.gz"), "application/octet-stream", { cacheName: CACHE_NAME, priority: "high" }));
-  const starterP = hfFetchGzResponse(bootAssetUrl("start.zip.gz"), "application/zip", { cacheName: CACHE_NAME, priority: "high" })
-    .catch(() => hfFetchGzResponse(hfUrl("start.zip.gz"), "application/zip", { cacheName: CACHE_NAME, priority: "high" }));
+  const wasmP = viaOrigins("renpy.wasm.gz", (u, wd) => hfCompileWasmGz(u, { cacheName: CACHE_NAME, priority: "high", watchdog: wd || undefined }));
+  // Buffered, so a stalled origin fails here (and switches) instead of inside the engine.
+  const dataP = gzBytes("renpy.data.gz").then(b => new Response(b, { headers: { "Content-Type": "application/octet-stream" } }));
+  const starterP = gzBytes("start.zip.gz").then(b => new Response(b, { headers: { "Content-Type": "application/zip" } }));
+  const scriptUrl = name => gzBytes(name).then(b => URL.createObjectURL(new Blob([b], { type: "text/javascript" })));
+  const preJsP = scriptUrl("renpy-pre.js.gz"), mainJsP = scriptUrl("renpy.js.gz");
   const cat = getCatalog();
-  for (const p of [wasmP, dataP, starterP, cat]) p.catch(() => {});
+  for (const p of [wasmP, dataP, starterP, cat, preJsP, mainJsP]) p.catch(() => {});
   window.tinyStarter = starterP;
 
   // Bounded speculation: the first-run Russian pack (font subset + .rpt, ~0.7 MiB) races the engine download.
@@ -543,16 +585,16 @@ async function launch() {
     onAbort: failBoot,
   };
 
-  await loadScript("./renpy-pre.js?v=" + V);
+  await loadScript(await preJsP);
   const origEnd = window.presplashEnd;
   window.presplashEnd = () => {
     origEnd?.();
     if (bootOverlay) bootOverlay.hidden = true;
     mark("ready");
-    unpackShard("media/art.bin", bootAssetUrl("media/art.bin"), "artPack");
+    unpackShard("media/art.bin", null, "artPack");
     requestAnimationFrame(() => dispatchStageResize(true));
   };
-  await loadScript("./renpy.js?v=" + V);
+  await loadScript(await mainJsP);
 }
 
 addEventListener("error", e => diagnostics.errors.push("ERR: " + (e.message || "unknown")));
