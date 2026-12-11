@@ -175,7 +175,7 @@ Known limits:
 - Local headless WebKit hangs on `newPage` (environment). Mobile was checked with Chromium iPhone emulation; real Safari still needs checking.
 - Cold critical path is ~13 MB: shared engine 8.8 MB plus start.zip 4.4 MB. The next lever is a cross-game shared engine-core zip.
 
-## Roadwarden (live: https://branchstate.com/roadwarden/, build roadwarden-r2, RU/EN)
+## Roadwarden (live: https://branchstate.com/roadwarden/, build roadwarden-r3, RU/EN)
 
 Source: `/Volumes/Untitled/roadwarden/Roadwarden.zip` (GOG 1.2.0, Ren'Py 7.5.2, 1920x1080, English only), unzipped
 into `roadwarden/work/orig` and never modified. First game on the **shared platform modules** (no per-game client code):
@@ -240,8 +240,28 @@ r2 (11.12): Russian + language switch, native-grid textures, iOS audio heal.
 - iOS audio: `sx_heal` resumes the AudioContext and re-plays paused stream elements on pointerdown/touchend/keydown and
   on visibilitychange. `bsAudioTestInterrupt()` simulates the interruption. Verified: 0 streams/suspended, then a tap gives 1/running at the same position.
 - HUD: `#hud-right` stacks vertically when the viewport is wider than 16:9, so the phone buttons sit in the side bar and do not cover the game's Settings.
-- Remaining GPU: six full-screen overlays (confirmrest*, game_menu, splashscreen, mapbase) at 7.9 MiB each are
-  predicted by screens. The confirmrest ones are exact k=2 NN with x-phase 1, so a phase-aware NN could save about 24 MiB (not done).
+- (r2 note, fixed in r3) six full-screen overlays at 7.9 MiB each were predicted by screens.
+
+r3 (12.12): run-grid textures (memory).
+- `bs_renpy.run_grid`: an image equals G[ry(y)][cx(x)] once identical consecutive columns and rows are collapsed. It is exact,
+  with any run lengths and any phase, so it covers NN with phase, per-axis k, overlays, frames and flat skies. File = packed RGBA:
+  G (nc x nr) in rows 0..nr-1, then the x map and y map (16-bit index in R,G, A=255, wrapped at tw = max(nc, 256)).
+  It is used when the packed texture is <= 0.5x the full image (k=1) or <= 0.5x the native NN texture (k>1):
+  286 images, 824 MiB of full-size RGBA -> 15 MiB of textures. The round trip is verified at build time.
+- Runtime: `im.bs_grid` table (`@@GRID@@`), `Cache.get` turns off optimize_bounds, `_make_render` gives Render(W,H) with a scale
+  matrix + `bs.grid` shader (GLSL 300 texelFetch through the maps, 4-tap bilinear emulation of the full image). Surface
+  consumers / `?nnlegacy` get `bs_grid_expand` (CPU fills). Only Roadwarden calls `encode_image`/`im_py`.
+- Verified against `?nnlegacy`: 0 differing pixels at 1920 (rest screens, map, layoutfull, settings, game, title layers 2-5,
+  logo, cave); 1280: max 1/255 (same as the r2 NN path). `?verifynn` 32/32; CPU path sha 4/4 on NN->grid images.
+- Measured at 1920 desktop in game: WASM 262 (legacy) / 201 (r2) -> 160 MiB; resident GPU 100 / ~86 -> 21 MiB; GPU peak
+  131 / 109 -> 53 MiB. iPhone emulation RU in game: WASM 157, GPU 21, peak 53. Title 60 fps.
+- The remaining GPU peak is transient: dissolve transitions render old+new screens to 1920x1080 textures (already capped at
+  the game resolution by dprCap 1). Two overlapping dissolves = 6 x 7.9 MiB. A lower RTT size would blur transitions.
+- image_cache_size_mb (128/64) is a limit, not a reservation: resident textures are ~21 MiB, so lowering it saves nothing.
+- R8/palette and createImageBitmap not done: resident textures are 21 MiB total and 6.5 Mpx are decoded up to the menu;
+  gl2 uploads only RGBA from Cython.
+- Test hooks with `?bsprof`: `window.bsPyEval = "<python>"` (runs in the store), `window.bsDecodes` (file, w, h, heap),
+  `window.bsDumpImcache=1`. bs-gpu.js: `bsTextureList()`, `bsPeakTextures()`, `bsFboMemory()`.
 
 Known limits: audio has no edge fallback (HF only); real iPhone Safari not checked
 (local headless WebKit still hangs before `newPage`, as with Analogue).

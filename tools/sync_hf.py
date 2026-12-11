@@ -209,7 +209,7 @@ def stage_roadwarden(out: Path):
         if not p.name.startswith("._"):
             link(p, out / p.relative_to(ROADWARDEN_OUT))
     rel = json.loads((ROADWARDEN_OUT / "release.json").read_text("utf-8"))
-    return write_release_manifest(out, "roadwarden", rel.get("build", "roadwarden-r2"))
+    return write_release_manifest(out, "roadwarden", rel.get("build", "roadwarden-r3"))
 
 
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "engine"

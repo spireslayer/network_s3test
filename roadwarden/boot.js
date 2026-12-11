@@ -3,8 +3,8 @@ import { boot } from "../lib/bs-renpy-boot.js?v=3";
 
 boot({
   game: "roadwarden",
-  build: "roadwarden-r2",
-  v: "r2",
+  build: "roadwarden-r3",
+  v: "r3",
   langs: { en: "", ru: "-ru" },   // RU: full translation (community mod), same saves
   stage: [16, 9],
   size: [1920, 1080],
