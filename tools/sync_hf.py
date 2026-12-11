@@ -28,6 +28,7 @@ VA11_SITE = Path("/Volumes/Untitled/va11halla/sota/site")
 MILK_OUT = Path("/Volumes/Untitled/milk/sota_out")
 MILKOUT_OUT = Path("/Volumes/Untitled/milkoutside/sota_out")
 ANALOGUE_OUT = Path("/Volumes/Untitled/Analogue/port/sota_out")
+ROADWARDEN_OUT = Path("/Volumes/Untitled/roadwarden/port/sota_out")
 
 
 def link(src: Path, dst: Path):
@@ -197,13 +198,48 @@ def stage_analogue(out: Path):
     return write_release_manifest(out, "analogue", rel.get("build", "analogue-sota-r1"))
 
 
+def stage_roadwarden(out: Path):
+    """Boot files + shards + one file per streamed track (audio/**.m4a, played by URL with Range)."""
+    # renpy.wasm.gz / renpy.data.gz come from the shared _engine/<v>/ (see stage_engine)
+    for name in ("index.json.gz", "start.zip.gz", "renpy.js.gz", "renpy-pre.js.gz"):
+        link(ROADWARDEN_OUT / name, out / name)
+    for shard in ("art.bin", "scripts.bin", "extra.bin"):
+        link(ROADWARDEN_OUT / "media" / shard, out / "media" / shard)
+    for p in sorted((ROADWARDEN_OUT / "audio").rglob("*.m4a")):
+        if not p.name.startswith("._"):
+            link(p, out / p.relative_to(ROADWARDEN_OUT))
+    rel = json.loads((ROADWARDEN_OUT / "release.json").read_text("utf-8"))
+    return write_release_manifest(out, "roadwarden", rel.get("build", "roadwarden-r1"))
+
+
+ENGINE_DIR = Path(__file__).resolve().parent.parent / "engine"
+ENGINE_V = "r3"
+
+
+def stage_engine(out: Path):
+    """Shared Ren'Py web engine (games with sharedEngine: true). Refuses to stage if a game's build
+    ships a different engine than the shared one."""
+    import hashlib
+    for name in ("renpy.wasm.gz", "renpy.data.gz"):
+        import gzip
+        ref = hashlib.sha256(gzip.decompress((ENGINE_DIR / name).read_bytes())).hexdigest()
+        for game_out in (ROADWARDEN_OUT,):
+            got = hashlib.sha256(gzip.decompress((game_out / name).read_bytes())).hexdigest()
+            if got != ref:
+                raise SystemExit(f"engine mismatch: {game_out / name} != {ENGINE_DIR / name}")
+        link(ENGINE_DIR / name, out / ENGINE_V / name)
+    return write_release_manifest(out, "_engine", ENGINE_V)
+
+
 STAGERS = {
+    "_engine": stage_engine,
     "tinybunny": stage_tinybunny,
     "slaytheprincess": stage_slaytheprincess,
     "va11halla": stage_va11halla,
     "milk": stage_milk,
     "milkoutside": stage_milkoutside,
     "analogue": stage_analogue,
+    "roadwarden": stage_roadwarden,
 }
 
 
