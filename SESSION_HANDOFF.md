@@ -174,3 +174,47 @@ RU terminal: '^' lines are not gulim-wrapped; terminal_line["russian"] uses fort
 Known limits:
 - Local headless WebKit hangs on `newPage` (environment). Mobile was checked with Chromium iPhone emulation; real Safari still needs checking.
 - Cold critical path is ~13 MB: shared engine 8.8 MB plus start.zip 4.4 MB. The next lever is a cross-game shared engine-core zip.
+
+## Roadwarden (live: https://branchstate.com/roadwarden/, build roadwarden-r1)
+
+Source: `/Volumes/Untitled/roadwarden/Roadwarden.zip` (GOG 1.2.0, Ren'Py 7.5.2, 1920x1080, English only), unzipped
+into `roadwarden/work/orig` and never modified. First game on the **shared platform modules** (no per-game client code):
+- `tiny_bunny/port/src/bs_renpy.py`: the shared builder (engine transforms, NN images, streamed audio, Shards, start.zip).
+- `tiny_bunny/port/src/bs_split.py`: the generic rpyc partitioner (demand-paged label files + deferred Init nodes).
+- `network_s3test/lib/bs-renpy-boot.js`: the shared client, `boot(cfg)`; a game is just `<game>/boot.js` with a config.
+
+Pipeline:
+1. `python3 roadwarden/port/port_roadwarden.py`: project copy without 8 dead audio files (63 MB) and the sample/icon/presplash; options patched.
+2. `python3 roadwarden/port/build_roadwarden.py` (about 150 s) produces `port/sota_out`.
+3. `port/stage_local.sh` copies the edge mirror into `network_s3test/roadwarden/boot/`.
+4. `<SDK py3.12> tools/sync_hf.py _engine` (shared engine, checked identical when decompressed), then `tools/sync_hf.py roadwarden`.
+5. Commit and push. Bump `BUILD`/`V` when shard offsets change.
+
+Representation decisions (measured):
+- Pixel grid: 1059 of 1876 images are exact NN upscales (k=2..8). They are stored at grid size and restored with
+  `pgrender.transform_scale` in `im.Image.load`. Disk 12.4→2.3 MiB, decode 1661→286 MiB.
+  Verified at build time and in the engine with `?verifynn` (24/24 sha match through the real loader).
+- Audio: 91 tracks, AAC-LC 96k `.m4a`, 197 MiB, as loose HF files of remote type "stream". `<audio>` elements play them by URL.
+  Queue items are armed 6 s ahead and spliced with a 60 ms crossfade, so `<loop N>` is gapless (verified: restart at 15.0 s).
+  Blob fallback on MEDIA_ERR 4. HF serves `audio/mp4` with ACAO. 0 MiB PCM. Diagnostics: `bsAudioDiag()`, `bsAudioSeekEnd(sec)`.
+- Scripts: 78 areas plus traveling and sleeping (80 files) are demand-paged. Boot rpyc is 0.94 MiB, deferred is 3.75+1.86 MiB.
+  WARM prefetch of prologue/traveling/sleeping runs at the menu. Successor prefetch uses the static jump/call graph, max 4.
+- Lazy screen preparation: `style.rebuild()` re-prepared all 32 screens twice at boot (2 × 0.9 s, about 32k `compile_expr`).
+  On the web `prepare_screens()` now only invalidates, `SLScreen.execute` prepares each screen at first use, and `SLUse`
+  prepares its target first. Interface start went from 2501 to 319 ms. `cache/screens.rpyb` is shipped and trusted on the web.
+- Shared engine: `_engine/r3/renpy.{wasm,data}.gz` on HF with one Cache Storage `bs-engine-r3` (`sharedEngine: true`).
+  Other games can opt in to skip the 8.8 MB on a cross-game visit.
+- `?bsprof`: wraps `style.rebuild` with timings and cProfiles `_start`→`Interface.start` into `/bsprof.txt`.
+
+Measured (live, Playwright, LTE 20 Mbit/70 ms, cold):
+- Desktop: ready 8.1 s, main menu 11.6 s (about 3.3 s of that is the authored splash).
+- iPhone emulation: ready 7.9 s, main menu 11.4 s. 15.9 MB over the network.
+- Warm: ready 1.35 s, menu about 4.8 s.
+- Heap: wasm peak 297 MiB (title parallax is 158 MiB RGBA), GPU 100–123 MiB, MEMFS 6 MiB.
+- Journey verified: New Game, standard difficulty, gameplay, Q.Save, reload, Continue (deferred label resolved on load), streamed music and ambient.
+
+Touch: the game's own UI covers every action (Settings / Q.Save / Q.Load / Archive in the right panel; all viewports
+`draggable True`). Its text is about 10 CSS px on a 390-px-high phone (the game has no font-size option). It is readable but small.
+
+Known limits: English only (no RU in the archive); audio has no edge fallback (HF only); real iPhone Safari not checked
+(local headless WebKit still hangs before `newPage`, as with Analogue).
