@@ -141,7 +141,7 @@ Ren'Py 7→8.6.2 грабли (подтверждены на Milk):
 - Никогда не коммитить секреты/токены в публичный `spireslayer/network_s3test`.
 - Upstash держать чистым.
 
-## Analogue: A Hate Story (live: https://branchstate.com/analogue/, build analogue-sota-r2)
+## Analogue: A Hate Story (live: https://branchstate.com/analogue/, build analogue-sota-r3)
 
 Pipeline (originals in `/Volumes/Untitled/Analogue/Analogue A Hate Story` are never touched):
 1. `python3 /Volumes/Untitled/Analogue/port/port_analogue.py` builds a deterministic `port/project/game`: exact-count source patches, py2→py3 fixes, `script_version.txt = (6, 13, 11)` (8.x's own 6.13 compat table), Preferences gets RU button and loses resolution modes.
@@ -158,6 +158,18 @@ Tests:
 Verified:
 - Pixels: 234 character layers and 183 UI images are pixel-identical to the originals (trim + lossless WebP).
 - Translation tables: the build-compiled `.rpt` equals the game's own NewTranslator output, 3014/3014 for RU/KR/JP.
+
+Delivery (r3): HF (CloudFront) is the primary origin for every boot file; GitHub Pages/Fastly is only an
+optional mirror (`analogue/boot/*`, `engine/*`). Fastly and Cloudflare (R2) are throttled in RU, so they
+must stay out of the mandatory path. `viaOrigins()` in boot.js runs each boot download under the
+hf-transport watchdog (8 s stall / <64 KiB/s after 5 s) and switches origin; the choice is kept in
+localStorage `bs-boot-origin` for 3 days. `?boot=hf|edge` forces the order; `?hf=<base>` only changes the HF base.
+Only index.html, boot.js, gpu.js and hf-transport.js (~35 KB) still come from Pages.
+
+Engine semantics: `_bs_style613` (00analogue_compat.rpy, build_styles_callbacks) restores Ren'Py 6.13
+indexed-style precedence: X[lang] takes X's own properties over text[lang]. Without it 8.x rendered
+every language variant with text[lang] fonts and sizes (the RU terminal was calibri 20 plus gulim and overflowed).
+RU terminal: '^' lines are not gulim-wrapped; terminal_line["russian"] uses forterm.
 
 Known limits:
 - Local headless WebKit hangs on `newPage` (environment). Mobile was checked with Chromium iPhone emulation; real Safari still needs checking.
