@@ -1,10 +1,10 @@
 // The Sekimeiya: Spun Glass — Ren'Py 7.4 -> 8.6.2 web port (Branchstate). All runtime logic lives in the shared library.
-import { boot } from "../lib/bs-renpy-boot.js?v=5";
+import { boot } from "../lib/bs-renpy-boot.js?v=6";
 
 boot({
   game: "spunglass",
-  build: "spunglass-r1",
-  v: "r1",
+  build: "spunglass-r2",
+  v: "r2",
   stage: [16, 9],
   size: [1280, 720],
   dprCap: 1.5,               // text/UI up to 1920x1080; the art itself is 1280x720
