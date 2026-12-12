@@ -400,7 +400,7 @@ Mechanics and guards:
 - RU translations (289 KB br) are still in the shared game half: splitting per language needs the reload-resume flow.
 
 
-## The Coffin of Andy and Leyley (live: https://branchstate.com/thecoffinofandyandleyley/, build tcoaal-r1, EN)
+## The Coffin of Andy and Leyley (live: https://branchstate.com/thecoffinofandyandleyley/, build tcoaal-r2, EN)
 
 Source: `/Volumes/Untitled/The Coffin of Andy and Leyley/*.7z` (Steam build 22651024, remaster v3.0.13, RPG Maker MV 1.6.2 on NW.js).
 Work dir `/Volumes/Untitled/tcoaal/` (never touch the .7z): `src/` extracted, `port/plain/` decrypted, `port/webp/` lossless WebP cache,
@@ -424,3 +424,6 @@ Work dir `/Volumes/Untitled/tcoaal/` (never touch the .7z): `src/` extracted, `p
   already streamed by the game's own stbvorbis worker).
 - Measured locally (LTE 20 Mbit/70 ms): title menu open 4.0 s (original files) -> 1.21 s desktop / 1.23 s mobile (first title frame 0.69 s);
   New Game -> map 0.94-1.08 s (original on localhost unthrottled: 0.82 s, i.e. the game's own fades); warm reload 0.76 s, 0 boot bytes.
+- r2: `new AudioContext()` (0.1-0.35 s of main thread, audio device open) moved off the critical path: the loader creates it right after
+  the boot-pack request is on the wire and `WebAudio._createContext` adopts it (engine-run -> title 0.33-0.58 s -> 0.16 s).
+  Packs are content-addressed (`a/*-<sha10>.pak`), so a new build only uploads a new boot.pak.
