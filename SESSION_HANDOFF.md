@@ -400,7 +400,7 @@ Mechanics and guards:
 - RU translations (289 KB br) are still in the shared game half: splitting per language needs the reload-resume flow.
 
 
-## The Coffin of Andy and Leyley (live: https://branchstate.com/thecoffinofandyandleyley/, build tcoaal-r2, EN)
+## The Coffin of Andy and Leyley (live: https://branchstate.com/thecoffinofandyandleyley/, build tcoaal-r3, EN)
 
 Source: `/Volumes/Untitled/The Coffin of Andy and Leyley/*.7z` (Steam build 22651024, remaster v3.0.13, RPG Maker MV 1.6.2 on NW.js).
 Work dir `/Volumes/Untitled/tcoaal/` (never touch the .7z): `src/` extracted, `port/plain/` decrypted, `port/webp/` lossless WebP cache,
@@ -427,3 +427,6 @@ Work dir `/Volumes/Untitled/tcoaal/` (never touch the .7z): `src/` extracted, `p
 - r2: `new AudioContext()` (0.1-0.35 s of main thread, audio device open) moved off the critical path: the loader creates it right after
   the boot-pack request is on the wire and `WebAudio._createContext` adopts it (engine-run -> title 0.33-0.58 s -> 0.16 s).
   Packs are content-addressed (`a/*-<sha10>.pak`), so a new build only uploads a new boot.pak.
+- r3: IconSet (188 KB) dropped from the pre-title path (reserved after titleStart; title screen draws no icons), so the title needs
+  1.10 MB. Benches pre-warm the browser audio service (`--cold-audio` to skip): a fresh headless Chrome pays ~300 ms for its first
+  AudioContext, a real browser ~10 ms. Font subset is deterministic now (recalcTimestamp off), builds are byte-reproducible.
