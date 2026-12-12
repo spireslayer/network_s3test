@@ -432,7 +432,7 @@ Work dir `/Volumes/Untitled/tcoaal/` (never touch the .7z): `src/` extracted, `p
   AudioContext, a real browser ~10 ms. Font subset is deterministic now (recalcTimestamp off), builds are byte-reproducible.
 - r4: zopfli gzip (15 iterations) for the boot text and dat pack (text 340 -> 326 KB, pack 1824 -> 1785 KB); otherwise r3.
 
-## OMORI (live: https://branchstate.com/omori/, build omori-r1, RU via the bundled rus.zip mod)
+## OMORI (live: https://branchstate.com/omori/, build omori-r2, RU via the bundled rus.zip mod)
 
 Source: `/Volumes/Untitled/OMORI/OMORI_RUS.zip` (RPG Maker MV + NW.js, OneLoader + `www/mods/rus.zip`). Work dir `/Volumes/Untitled/omori/`
 (never touch the zip): `src/` extracted, `port/plain/` decrypted (`tools/decrypt_all.mjs`, AES-256-CTR key = the Steam arg in
@@ -457,4 +457,6 @@ video, prof = CPU profile window, trace1 = scene readiness).
 - Movies: loose `m/*.webm` on HF (137 MB), `<video crossorigin>` for the PIXI textures (YSP_VideoPlayer) and Graphics.playVideo.
 - Measured locally (LTE 20 Mbit/70 ms, OK pressed through the warning splashes): splash 1.0 s, title menu active 1.86-1.92 s
   (return visit 1.57-1.64 s, boot pack from Cache API), New Game -> first map 1.39 s; mobile 844x390 title 1.99 s with the touch pad.
+- r2: pack names ride in pre.json, so their HF redirects resolve while the boot pack streams (live, the title BGM's first byte
+  came 1.2 s after its request because the aud-pack ticket was only fetched after the whole boot pack).
 
