@@ -275,3 +275,45 @@ r3 (12.12): run-grid textures (memory).
 
 Known limits: audio has no edge fallback (HF only); real iPhone Safari not checked
 (local headless WebKit still hangs before `newPage`, as with Analogue).
+
+## The Sekimeiya: Spun Glass (live: https://branchstate.com/spunglass/, build spunglass-r2, EN)
+
+Source: `/Volumes/Untitled/SpunGlass/The Sekimeiya Spun Glass` (Ren'Py **7.4.4 with a modded engine**, 1280x720, 7 RPA-3.0
+archives, 3.3 GB), never modified. `port/tools/unrpa.py` extracted it to `SpunGlass/work/orig/game`. Analytics
+(Mixpanel, IP/country lookup, hardware ID) are stubbed out in stage-1. Global stats show "not available in the web version".
+
+Pipeline:
+1. `python3 SpunGlass/port/media_spunglass.py` builds the encode caches (`port/sota_cache`). Images take about 1 h on the first run (lossless WebP, method 6).
+2. `python3 SpunGlass/port/build_spunglass.py` (about 170 s cached) runs stage-1 `port_spunglass.py` (7.4->8.6 patches, all
+   exact-count) plus web-only `WEB_PATCHES`/`WEB_INIT`, compile+lint, engine, fonts, shards, start.zip -> `port/sota_out`.
+3. `port/stage_local.sh` copies the edge files into `network_s3test/spunglass/boot/`. Then `<SDK py3.12> tools/sync_hf.py spunglass`, then push.
+   Bump `BUILD` (build_spunglass.py) together with `build`/`v` in `spunglass/boot.js`: Cache Storage is keyed by build.
+4. Local: `python3 tiny_bunny/port/src/bs_serve.py network_s3test SpunGlass/port/hfmirror 18840` + `?hf=/hf/`;
+   `SpunGlass/port/test_web.mjs` (game coords 1280x720). Playwright WebKit hangs on newPage on this Mac. Use `?forcemp4` in Chromium for the Safari path.
+
+Representation:
+- Cold boot is `start.zip.gz` 7.6 MB: script.rpyc 2.66 MB + bytecode 1.16 MB. The **whole script stays resident**: the game's
+  search, notes, history and timeline index `script.all_stmts` globally, so no demand paging. The shared engine frees `all_stmts`
+  after init; `WEB_INIT` keeps a reference and the patched `splashscreen` label restores it.
+- Backgrounds: 866 lossless WebP (0.77x the PNG size) in `media/bg.bin`, ordered by first `scene/show bg` in the script, fetched by Range on demand.
+  Sprites in `media/sprites.bin`, UI in `media/ui.bin`. The `sprites/*/original` 2133x3200 masters are never referenced and are dropped (134 MB).
+- Timeline charts (108 images up to 15210x2080): run-grid textures, 5.4 GB RGBA -> 78 MB.
+- Sprite tints: `Transform(matrixcolor=)` on the GPU instead of 9,288 `im.MatrixColor` registrations (native setup_sprites 239 -> 33 ms).
+  All tints are diagonal with coefficients in [0, 1] and zero offsets, so this equals the CPU path within 1/255.
+- Audio: 225 files -> AAC 128k `.m4a` (1984 -> 603 MB). Music and sounds of 12 s or more are streamed, short SFX are in `media/sfx.bin` (3.4 MB, after ready).
+- Movies: original VP9 WebM served as-is where `canPlayType` says "probably", otherwise an H.264 `.mp4` (`cfg.videoFallback`).
+  The authored splash plays as a native `<video>` over the engine boot (`cfg.intro`, `window.bsIntro`); the label waits for it.
+
+7.4 -> 8.6 semantics (each found by a real journey):
+- `type(node)==renpy.ast.Say` misses 8.x `TranslateSay` (every dialogue line): 8 sites -> `isinstance`. Search history was empty without this.
+- `config.hash_seen = False`: the game reads raw tuples and labels from `_seen_ever`/`_chosen`.
+- `location.load()` returns `(log, token)`; `Interface.dpi_scale` is gone; `style.default.emoji_font = None`.
+- Modded `Preference("mute on defocus")` -> `ToggleField(_preferences, "audio_when_unfocused", True=False)`.
+- First launch walks the whole script to rebuild history. There is an exact fast path when there is no progress anywhere (A/B: same `_seen_ever` sha, `?bsfullwalk`).
+- `debug.rpy` imported cProfile/pstats at init, which put the 3.3 MB pruned stdlib on the boot path. Now imported lazily.
+
+Measured (live, Playwright, LTE 20 Mbit/70 ms, cold, r2):
+- Desktop: intro 1.35 s, ready 10.4 s, main menu 12.7 s (r1 was 15.5), 16.1 MB before the menu.
+- Mobile emulation: ready 10.5 s, menu 14.1 s.
+- Heap in game: wasm 150–180 MB, GPU 40–80 MB.
+- Journeys verified: menu video + music, New Game, NVL text, sprites with dark tint, Search/Notes/Map/Settings, Save -> reload -> Load.
