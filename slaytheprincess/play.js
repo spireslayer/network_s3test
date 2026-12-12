@@ -1,4 +1,5 @@
-import { diagnostics } from "./telemetry.js";
+import "./startup.js?v=stp4";
+import { diagnostics } from "./telemetry.js?v=stp4";
 import { prepareIntro, playIntro, stopIntroArt, syncIntroBoil } from "./intro.js";
 
 const query = new URLSearchParams(location.search);
@@ -21,8 +22,13 @@ window.stpReadLog = diag.snapshot;
 window.stpEngineDiag = () => frame.contentWindow?.sotaEngineDiag || null;
 let ready = false, done = false, continueButton, continueControl, saveAvailable = false, engineStarted = false;
 let bootTimer, bootFailed = false;
-const readyGate = Promise.withResolvers();
-const shown = Promise.withResolvers();
+function gate() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+const readyGate = gate();
+const shown = gate();
 const delay = ms => new Promise(r => setTimeout(r, ms));
 const send = (command, state) => frame.contentWindow.postMessage({ playCommand: true, command, state }, location.origin);
 const image = async path => {
@@ -268,19 +274,18 @@ async function ensureSwReady() {
   } catch {}
 }
 
-const swReadyPromise = ensureSwReady();
+void ensureSwReady();
 
 async function boot() {
   if (engineStarted) return;
   engineStarted = true;
-  await swReadyPromise;
   diag.event("engine-request", null);
   bootTimer = setTimeout(() => {
     const message = "The game engine is taking too long to start.";
     diag.event("fatal", { message, stage: "engine-timeout" });
     failedBoot(message);
-  }, 90000);
-  const qs = new URLSearchParams({ audio: flavor });
+  }, 45000);
+  const qs = new URLSearchParams({ audio: flavor, v: "stp4" });
   if (query.has("mobile-art")) qs.set("mobile-art", "1");
   if (nosnap) qs.set("nosnap", "1");
   if (query.has("hf")) qs.set("hf", query.get("hf"));
@@ -374,11 +379,11 @@ async function setup() {
 }
 
 const shell = setup();
+if (!nopreload) void boot();
 void shell.then(() => {
   if (useBridge && !subtitleLanguage) prepareIntro(flavor);
   if (!nopreload) {
     requestAnimationFrame(() => {
-      void boot();
       mediaAllowed = true;
       syncMenuMedia();
     });

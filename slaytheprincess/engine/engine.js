@@ -1,12 +1,11 @@
 import {
   getHfBase,
-  hfFetch,
   hfFetchRange,
   hfStreamGz,
   hfFetchGzResponse,
   hfFetchGzJson,
   hfCompileWasmGz,
-} from "../../lib/hf-transport.js";
+} from "../../lib/hf-transport.js?v=stp4";
 
 const CACHE_NAME = "stp-sota-r3-hf";
 const params = new URLSearchParams(location.search);
@@ -295,7 +294,9 @@ async function download(job) {
   for (let i = 0; i < 3; i++) {
     try {
       let bytes;
-      if (!isDirectSpecial && !swActive) {
+      if (path === "gui/fonts/EastSeaDokdo-Regular.ttf") {
+        bytes = await parent.stpEastFont();
+      } else if (!isDirectSpecial && !swActive) {
         bytes = await fetchAssetDirectFromHf(path);
       } else {
         const response = await fetch(window.playMediaURL(path), { priority: fetchPriority(job), signal: AbortSignal.timeout(20000) });
@@ -365,26 +366,18 @@ function loadScript(src) {
   });
 }
 
-async function detectSnapshot() {
-  if (params.has("nosnap")) return null;
-  const cls = snapClass();
-  if (!cls) return null;
-  try {
-    const r = await hfFetch(hfEngUrl("snap-manifest.json"), { priority: "high" });
-    if (!r.ok) return null;
-    const m = await r.json();
-    if (m.variants && m.variants.includes(cls)) return { cls, base: "snap-" + cls };
-  } catch {}
-  return null;
-}
-
+window.stpMark = mark;
 (async function bootEngine() {
   try {
     mark("engine_boot");
-    const wasmPromise = hfCompileWasmGz(hfEngUrl("renpy.wasm.gz"), { cacheName: CACHE_NAME, priority: "high" });
+    const files = parent.stpTakeBoot
+      ? await parent.stpTakeBoot(params.has("nosnap"))
+      : {snapshot: snapClass()}; // A previously cached R3 outer page.
+    const snap = files.snapshot && { cls: files.snapshot, base: "snap-" + files.snapshot };
+    const wasmPromise = snap
+      ? hfCompileWasmGz(hfEngUrl("renpy.wasm.gz"), { cacheName: CACHE_NAME, priority: "high" })
+      : files["renpy.wasm.br"];
     wasmPromise.catch(() => {});
-    const snap = await detectSnapshot();
-
     window.Module = window.Module || {};
     window.Module.locateFile = filename => new URL(filename, location.href).href;
     window.Module.instantiateWasm = (imports, receive) => {
@@ -476,19 +469,25 @@ async function detectSnapshot() {
       await loadScript("./renpy-pre.snap.js");
       await loadScript("./renpy.snap.js");
     } else {
-      window.sotaEngineDiag.mode = "normal";
-      window.gameZipURL = hfEngUrl("start.zip.gz");
-      window.playStarter = hfFetchGzResponse(hfEngUrl("start.zip.gz"), "application/zip", { cacheName: CACHE_NAME, priority: "high" });
-      const dataUrl = new URL("./renpy.data", location.href).href;
-      const dataPromise = hfFetchGzResponse(hfEngUrl("renpy.data.gz"), "application/octet-stream", { cacheName: CACHE_NAME, priority: "high" });
-      const nativeFetch = window.fetch;
-      window.fetch = function (req, ...opts) {
-        const u = typeof req === "string" ? new URL(req, location.href).href : req?.url;
-        if (u === dataUrl) return dataPromise;
-        return nativeFetch.call(window, req, ...opts);
+      window.sotaEngineDiag.mode = "packed";
+      const fail = err => window.playEvent("boot-error", { message: String(err) });
+      for (const p of Object.values(files)) p.catch(fail);
+      window.stpRuntime = files["runtime.br"];
+      window.stpGame = files["game.br"];
+      const preload = document.createElement("link");
+      preload.rel = "preload";
+      preload.as = "script";
+      preload.href = "./renpy.js?v=stp4";
+      document.head.append(preload);
+      const pre = loadScript("./renpy-pre.js?v=stp4");
+      const [data] = await Promise.all([files["renpy.data.br"], pre]);
+      mark("data_ready");
+      window.Module.getPreloadedPackage = (_, size) => {
+        delete window.Module.getPreloadedPackage;
+        if (data.length !== size) throw Error("Engine data size mismatch");
+        return data.buffer;
       };
-      await loadScript("./renpy-pre.js");
-      await loadScript("./renpy.js");
+      await loadScript("./renpy.js?v=stp4");
     }
   } catch (err) {
     window.playEvent("fatal", { message: String(err) });

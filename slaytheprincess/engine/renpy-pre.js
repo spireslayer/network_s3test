@@ -364,41 +364,50 @@ Module.preRun = Module.preRun || [ ];
         console.log(s);
     }
 
+    function installPack(bytes) {
+        const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true);
+        let pos = length + 4;
+        const table = JSON.parse(new TextDecoder().decode(bytes.subarray(4, pos)));
+        const dirs = new Set([""]);
+        for (const [path, size] of table) {
+            if (!/^(main\.py$|game\/|renpy\/)/.test(path) || path.includes("..") ||
+                !Number.isSafeInteger(size) || size < 0 || pos + size > bytes.length)
+                throw Error("Invalid boot entry");
+            const name = "/" + path;
+            const dir = name.slice(0, name.lastIndexOf("/"));
+            if (!dirs.has(dir)) { FS.mkdirTree(dir); dirs.add(dir); }
+            FS.writeFile(name, bytes.subarray(pos, pos + size));
+            pos += size;
+        }
+        if (pos !== bytes.length) throw Error("Invalid boot pack length");
+    }
+
     async function loadGameZip() {
-
         try {
-            let response = await window.playStarter;
-
-            if (!response.ok) {
-                throw new Error("Startup archive returned HTTP " + response.status);
-            }
-
-            gameZipSize = parseInt(response.headers.get('Content-Length'), 10);
-            if(Number.isNaN(gameZipSize)) gameZipSize = 0;
-
-            let reader = await response.body.getReader();
-
-            let f = FS.open('/game.zip', 'w');
-
-            while (true) {
-
-                let { done, value } = await reader.read();
-
-                if (done) {
-                    break;
-                }
-
-                FS.write(f, value, 0, value.length);
-                gameZipDownloaded += value.length;
-
-                updateDownloadProgress();
-            }
-
-            FS.close(f);
-
-
-        } catch (e) {
-            reportError("Could not download game.zip", e);
+            const runtime = await window.stpRuntime;
+            delete window.stpRuntime;
+            installPack(runtime);
+            window.stpMark("runtime_installed");
+            // Ren'Py checks for /game.zip even if the starter is already in MEMFS.
+            const emptyZip = new Uint8Array(22);
+            emptyZip.set([80, 75, 5, 6]);
+            FS.writeFile("/game.zip", emptyZip);
+            FS.mkdirTree("/game");
+            FS.writeFile("/stp_pending", "");
+            gameZipDownloaded = gameZipSize = runtime.length;
+            updateDownloadProgress();
+            window.stpGame.then(bytes => {
+                installPack(bytes);
+                FS.writeFile("/stp_complete", "");
+                window.stpMark("game_installed");
+            }).catch(error => {
+                FS.writeFile("/stp_failed", "");
+                reportError("Could not install game files", error);
+            });
+            delete window.stpGame;
+        } catch (error) {
+            reportError("Could not install runtime", error);
+            throw error;
         }
     }
 

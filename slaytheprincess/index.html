@@ -7,12 +7,18 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Slay the Princess">
+<link rel="modulepreload" href="../lib/hf-transport.js?v=stp4">
+<link rel="modulepreload" href="./telemetry.js?v=stp4">
+<link rel="modulepreload" href="./intro.js">
+<link rel="preload" as="image" href="./mobile/idle.webp" media="(pointer:coarse)" fetchpriority="high">
+<link rel="preload" as="image" href="./desktop/idle.webp" media="not all and (pointer:coarse)" fetchpriority="high">
+<script type="module" src="./startup.js?v=stp4"></script>
 <link rel="manifest" href="./manifest.json">
 <link rel="icon" href="data:,">
 <link rel="preconnect" href="https://huggingface.co" crossorigin>
 <link rel="preconnect" href="https://us.aws.cdn.hf.co" crossorigin>
 <title>Slay the Princess — The Pristine Cut (SOTA)</title>
-<link rel="stylesheet" href="./play.css?v=r4">
+<link rel="stylesheet" href="./play.css?v=stp4">
 <style>
   #home-btn {
     position: fixed; top: max(10px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left));
@@ -24,7 +30,7 @@
   }
   #home-btn:hover, #home-btn:active { opacity: 0.95; }
 </style>
-<script src="./config.js?v=r4"></script>
+<script src="./config.js?v=stp4"></script>
 <a id="home-btn" href="../" title="К выбору игр" aria-label="К выбору игр">←</a>
 <main id="stage">
   <iframe id="engine" title="Slay the Princess game" allow="autoplay; fullscreen"></iframe>
@@ -58,5 +64,5 @@
   </div>
   <textarea id="log-text" aria-label="Diagnostic log" readonly hidden></textarea>
 </aside>
-<script type="module" src="./play.js?v=r4"></script>
+<script type="module" src="./play.js?v=stp4"></script>
 </html>

@@ -151,7 +151,12 @@ def stage_slaytheprincess(out: Path):
     for name in ("fallback-01.bin", "mobile-art-01.bin"):
         link(STP_MOB / name, packs_out / name)
 
-    return write_release_manifest(out, "slaytheprincess", "stp-sota-r3")
+    # Match the exact, versioned Pages fallback when doing a future --delete sync.
+    boot = Path(__file__).resolve().parents[1] / "slaytheprincess" / "engine" / "r4"
+    for name in ("runtime.br", "game.br", "renpy.data.br", "renpy.wasm.br", "east.br"):
+        link(boot / name, out / "r4" / name)
+
+    return write_release_manifest(out, "slaytheprincess", "stp-sota-r4")
 
 
 def stage_va11halla(out: Path):
