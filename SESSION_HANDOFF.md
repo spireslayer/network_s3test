@@ -374,6 +374,7 @@ Local LTE bench: `node llq/port/bench/boot_prof.mjs "http://127.0.0.1:18850/long
 | docstrings out of pyc + unused theme art | 3.39 | `tools/strip_docstrings.py` (3.12 co_consts[0] rule, dedup-safe); 10 `_theme_*` dirs never opened (FS probe) |
 | CJK codec tables zeroed in primary | 3.29 | 645 KB at a sha256-checked range; CJK codecs now raise clean Unicode errors |
 | preload + cache-lookup ordering | **3.17** | inline `<link rel=preload>` for primary/data/start.zip on cold visits; `gate` in `hfStreamGz` |
+| **live r2.1** (branchstate.com, LTE 20 Mbit/70 ms, cold) | **4.10–4.19 desktop, 4.13–4.39 mobile** | r1 live: 10.3 / 9.5 s |
 | real HF instead of the local mirror | 4.10–4.35 | HF 302 -> us.aws.cdn.hf.co costs ~0.9 s once; late files pre-resolve it with a 1-byte range (tickets) |
 Critical bytes before Python: primary 2.53 + stdlib 1.29 + engine half 1.02 MB; game half 1.70 MB rides along with interpreter start.
 6.77 MB before the menu (r1 12.6). That is the LTE bandwidth floor: the last byte lands ~3.0 s, then ~0.2 s CPU.
