@@ -1,4 +1,4 @@
-import { boot } from "../lib/bs-renpy-boot.js?v=sg3";
+import { boot } from "../lib/bs-renpy-boot.js?v=sg4";
 
 // Keep the original menu controls and hover/keyboard handling in Ren'Py.
 // The browser composites the silent 720p loop below the transparent menu.
@@ -82,10 +82,14 @@ function installMenu(url, mark) {
   document.addEventListener("visibilitychange", () => document.hidden ? current?.pause() : resume());
 }
 
+const paged = new URLSearchParams(location.search).get("preview") === "r4";
+const revision = paged ? "r4" : "r3";
 boot({
   game: "spunglass",
-  build: "spunglass-r3",
+  build: "spunglass-" + revision,
+  // New scripts have distinct paths. Reuse unchanged R3 media and shell.
   v: "r3",
+  cacheBuild: "spunglass-r3",
   stage: [16, 9],
   size: [1280, 720],
   dprCap: 1.5,
@@ -95,13 +99,15 @@ boot({
   imageStagingMiB: {mobile: 6, desktop: 14},
   directFS: true,
   preJs: "r3/renpy-pre.js.gz",
-  starter: "r3/start.zip.gz",
-  edgeFiles: ["r3/start.zip.gz", "index.json.gz", "renpy.js.gz", "r3/renpy-pre.js.gz"],
+  starter: revision + "/start.zip.gz",
+  catalog: paged ? "r4/index.json.gz" : "index.json.gz",
+  edgeFiles: [revision + "/start.zip.gz", paged ? "r4/index.json.gz" : "index.json.gz", "renpy.js.gz", "r3/renpy-pre.js.gz"],
   bulkAfterReady: ["media/sfx.bin"],
   videoFallback: { ".webm": ".mp4" },
   intro: { skippable: true, mp4: "movies/splashscreen.mp4", webm: "movies/splashscreen.webm" },
   installMenu,
   onLabel(name) {
+    if (paged && name === "start") window.tinyEnsure("r4/_sg_page_000.bin", "script", false);
     if (name === "start" || name === "_after_load") window.bsMenuVideo(false);
   },
   loadingText: "Загрузка…",
