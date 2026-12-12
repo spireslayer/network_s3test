@@ -14,23 +14,26 @@
   <link rel="icon" href="data:,">
   <link rel="preconnect" href="https://huggingface.co" crossorigin>
   <link rel="preconnect" href="https://us.aws.cdn.hf.co" crossorigin>
-  <link rel="modulepreload" href="./boot.js?v=r2">
-  <link rel="modulepreload" href="../lib/bs-renpy-boot.js?v=llq2">
-  <link rel="modulepreload" href="../lib/hf-transport.js?v=br1">
+  <link rel="modulepreload" href="./boot.js?v=r3">
+  <link rel="modulepreload" href="../lib/bs-renpy-boot.js?v=llq3">
+  <link rel="modulepreload" href="../lib/hf-transport.js?v=br2">
   <script>
-    // Cold visit: start the three boot-critical files at parse time instead of after the module graph runs.
-    // Same URLs/credentials as the loader's edge fetch, so they are reused. Skipped when this build is already
-    // in the Cache API (warm boot), when HF is forced or remembered as the working origin.
+    // Cold visit: start the boot-critical files (and the brotli decoder) from HF at parse time instead of
+    // after the module graph runs. Same URLs/credentials as the loader's fetches, so they are reused.
+    // Skipped when this build is already in the Cache API (warm boot), on ?hf=/?boot= overrides, or when
+    // the CDN is the remembered working origin.
     (function () {
       try {
         if (/[?&](hf|boot)=/.test(location.search)) return;
         var o = JSON.parse(localStorage.getItem("bs-boot-origin") || "null");
-        if (o && o.o === "hf" && Date.now() - o.t < 2592e5) return;
+        if (o && o.o === "edge" && Date.now() - o.t < 2592e5) return;
+        var HF = "https://huggingface.co/buckets/nanohit1/branchstate/resolve/";
         var add = function () {
-          ["engine/primary.wasm.br", "engine/renpy.data.br", "start.zip.br"].forEach(function (n) {
+          ["longlivethequeen/engine/primary.wasm.br", "longlivethequeen/engine/renpy.data.br",
+           "longlivethequeen/start.zip.br", "_engine/lib/bsbrotli.wasm.gz"].forEach(function (n) {
             var l = document.createElement("link");
             l.rel = "preload"; l.as = "fetch"; l.crossOrigin = "anonymous"; l.fetchPriority = "high";
-            l.href = "./boot/" + n + "?v=r2";
+            l.href = HF + n;
             document.head.appendChild(l);
           });
         };
@@ -243,6 +246,6 @@
   <div id="ContextContainer"><a id="ContextButton">&#8801;</a><div id="ContextMenu" style="display:none"></div></div>
 
   <script src="../lib/bs-gpu.js?v=2"></script>
-  <script type="module" src="./boot.js?v=r2"></script>
+  <script type="module" src="./boot.js?v=r3"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-import { boot } from "../lib/bs-renpy-boot.js?v=llq2";
+import { boot } from "../lib/bs-renpy-boot.js?v=llq3";
 
 boot({
   game: "longlivethequeen",
@@ -9,8 +9,9 @@ boot({
   dprCap: 2,
   engineV: "r3",
   sharedEngine: true,
-  // Boot files from the site's own CDN first (no HF 302 hop, ~1.3 s on LTE), HF as the fallback origin.
-  preferEdge: true,
+  // HF first. The site's CDN (GitHub Pages / Fastly) is only the fallback: from throttled networks it
+  // crawls at ~80 KB/s after the first 16 KB (measured live after r2), costing a 5 s stall + fallback.
+  preferEdge: false,
   // Engine split along profiled journeys + Brotli boot files (streaming WASM decoder in lib/hf-transport.js).
   wasmSplit: { primary: "engine/primary.wasm.br", secondary: "engine/secondary.wasm.br" },
   dataFile: "engine/renpy.data.br",

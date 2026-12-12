@@ -256,11 +256,14 @@ def stage_engine(out: Path):
     for name in ("renpy.wasm.gz", "renpy.data.gz"):
         import gzip
         ref = hashlib.sha256(gzip.decompress((ENGINE_DIR / name).read_bytes())).hexdigest()
-        for game_out in (ROADWARDEN_OUT, SPUNGLASS_OUT, LLQ_OUT):
+        # LLQ ships its own split engine + pruned stdlib (engine/*.br); its renpy.data differs by design.
+        for game_out in (ROADWARDEN_OUT, SPUNGLASS_OUT) + ((LLQ_OUT,) if name == "renpy.wasm.gz" else ()):
             got = hashlib.sha256(gzip.decompress((game_out / name).read_bytes())).hexdigest()
             if got != ref:
                 raise SystemExit(f"engine mismatch: {game_out / name} != {ENGINE_DIR / name}")
         link(ENGINE_DIR / name, out / ENGINE_V / name)
+    # Streaming brotli decoder for .br boot files (lib/hf-transport.js loads it from here first).
+    link(ENGINE_DIR.parent / "lib" / "bsbrotli.wasm.gz", out / "lib" / "bsbrotli.wasm.gz")
     return write_release_manifest(out, "_engine", ENGINE_V)
 
 
