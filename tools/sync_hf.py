@@ -260,6 +260,16 @@ def stage_tcoaal(out: Path):
     return write_release_manifest(out, "thecoffinofandyandleyley", builds[-1])
 
 
+OMORI_OUT = Path("/Volumes/Untitled/omori/port/web/hf/omori")
+
+
+def stage_omori(out: Path):
+    """OMORI (RU): streamed boot pack, Range asset packs (img/aud/dat) and loose movies (m/, played by <video> with CORS)."""
+    link_tree(OMORI_OUT, out)
+    builds = sorted(p.name for p in (OMORI_OUT / "b").iterdir() if p.is_dir() and not p.name.startswith("._"))
+    return write_release_manifest(out, "omori", builds[-1])
+
+
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "engine"
 ENGINE_V = "r3"
 
@@ -294,6 +304,7 @@ STAGERS = {
     "spunglass": stage_spunglass,
     "longlivethequeen": stage_llq,
     "thecoffinofandyandleyley": stage_tcoaal,
+    "omori": stage_omori,
 }
 
 

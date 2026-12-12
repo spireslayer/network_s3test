@@ -400,7 +400,7 @@ Mechanics and guards:
 - RU translations (289 KB br) are still in the shared game half: splitting per language needs the reload-resume flow.
 
 
-## The Coffin of Andy and Leyley (live: https://branchstate.com/thecoffinofandyandleyley/, build tcoaal-r3, EN)
+## The Coffin of Andy and Leyley (live: https://branchstate.com/thecoffinofandyandleyley/, build tcoaal-r4, EN)
 
 Source: `/Volumes/Untitled/The Coffin of Andy and Leyley/*.7z` (Steam build 22651024, remaster v3.0.13, RPG Maker MV 1.6.2 on NW.js).
 Work dir `/Volumes/Untitled/tcoaal/` (never touch the .7z): `src/` extracted, `port/plain/` decrypted, `port/webp/` lossless WebP cache,
@@ -430,3 +430,31 @@ Work dir `/Volumes/Untitled/tcoaal/` (never touch the .7z): `src/` extracted, `p
 - r3: IconSet (188 KB) dropped from the pre-title path (reserved after titleStart; title screen draws no icons), so the title needs
   1.10 MB. Benches pre-warm the browser audio service (`--cold-audio` to skip): a fresh headless Chrome pays ~300 ms for its first
   AudioContext, a real browser ~10 ms. Font subset is deterministic now (recalcTimestamp off), builds are byte-reproducible.
+- r4: zopfli gzip (15 iterations) for the boot text and dat pack (text 340 -> 326 KB, pack 1824 -> 1785 KB); otherwise r3.
+
+## OMORI (live: https://branchstate.com/omori/, build omori-r1, RU via the bundled rus.zip mod)
+
+Source: `/Volumes/Untitled/OMORI/OMORI_RUS.zip` (RPG Maker MV + NW.js, OneLoader + `www/mods/rus.zip`). Work dir `/Volumes/Untitled/omori/`
+(never touch the zip): `src/` extracted, `port/plain/` decrypted (`tools/decrypt_all.mjs`, AES-256-CTR key = the Steam arg in
+Launch_OMORI.bat; .KEL/.AUBREY json, .HERO/.PLUTO yaml, .OMORI js; .rpgmvp/.rpgmvo = MV header+XOR), `port/rus/` = the mod overlay,
+`port/gen/` (`tools/prep.mjs`: languages/notes/quests/atlas to JSON, `plugins.js` with the mod's plugin_parameters patches applied),
+`port/webp/` (lossless WebP, 2480/2480 verified RGBA-identical, 501.8 -> 334.7 MB), `tools/build_web.py` -> `port/web/{site,hf}`,
+dev server `tools/dev.py` (18856), benches in `omori/bench/` (omboot = splash/title timings, newgame, play = intro+save+reload+load,
+video, prof = CPU profile window, trace1 = scene readiness).
+- Engine: shim (Node fs/path/crypto/nw over IndexedDB `bs-omori`), all 151 active plugins bundled + esbuild minify (--keep-names:
+  scene names are used), GTP_OmoriFixes/CoreUpdates patched at source to read from the store (Encryption.decrypt = identity).
+- Boot pack: gzip text (pre-data, shim, engine 3.6 MB min, DB, boot language files) 1.0 MB + 3 subset WOFF2 fonts + boot images +
+  stbvorbis | title pictures (atlas 736 KB WebP) + rest of the language (459 KB gz) + asset index. First scene needs 1.11 MB.
+- Boot diet (the original loads 48.5 MB / 346 files before the title): Aetherflow's global container (~45 MB atlases/faces/characters),
+  system BGM/ME and YEP template maps are fetched in the background from the first scene on and reserved without holding scenes;
+  language split (boot part gates Scene_Boot, the rest gates every scene after the title); title's two Save/Load pre-reservations
+  are background too.
+- Music: AudioStreaming ships StreamWebAudio but the game never installed it (every BGM was downloaded+decoded whole while Aetherflow
+  held the scene). BGM/BGS now stream through stbvorbis straight off the HF Range response, on the engine's AudioContext; the title
+  BGM starts at Scene_Boot. The plugin's debug overlay ("mode 11") is switched off.
+- Store: case-insensitive lookups (Windows names like Leaf.png vs leaf.png), every leftover fetch/XHR for game paths answered from the
+  store, prefetch queue with priorities (title 0, current map graph 1, background 2; background yields to foreground loads).
+- Movies: loose `m/*.webm` on HF (137 MB), `<video crossorigin>` for the PIXI textures (YSP_VideoPlayer) and Graphics.playVideo.
+- Measured locally (LTE 20 Mbit/70 ms, OK pressed through the warning splashes): splash 1.0 s, title menu active 1.86-1.92 s
+  (return visit 1.57-1.64 s, boot pack from Cache API), New Game -> first map 1.39 s; mobile 844x390 title 1.99 s with the touch pad.
+
