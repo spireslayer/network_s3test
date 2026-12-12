@@ -399,3 +399,28 @@ Mechanics and guards:
 - DejaVuSans.woff2 is LLQ's only font: it must stay in the game half.
 - RU translations (289 KB br) are still in the shared game half: splitting per language needs the reload-resume flow.
 
+
+## The Coffin of Andy and Leyley (live: https://branchstate.com/thecoffinofandyandleyley/, build tcoaal-r1, EN)
+
+Source: `/Volumes/Untitled/The Coffin of Andy and Leyley/*.7z` (Steam build 22651024, remaster v3.0.13, RPG Maker MV 1.6.2 on NW.js).
+Work dir `/Volumes/Untitled/tcoaal/` (never touch the .7z): `src/` extracted, `port/plain/` decrypted, `port/webp/` lossless WebP cache,
+`port/extract/payload.js` (+ `payload.read.js` readable), `port/tools/build_web.py` -> `port/web/{site,hf}`, benches in `tcoaal/bench/`.
+
+- Remaster DRM: the real game code is 7 base64 chunks spread over plugins, concatenated in `YEP_RegionRestrictions`' `_()`,
+  base64 -> zlib -> injected as a script by the `}_();` at the end of `AudioStreaming.js`. Assets: SHA-256(logical path)[:16] names,
+  "TCOAAL" header + key byte + rolling-XOR over the first key bytes (mask from the upper-cased file name). `BUILD_FLAGS = 385` (steam|enc|obf).
+- Port: assets decrypted at build time, hashed names kept; `web_src/bs_shim.js` = Node/NW shim (Buffer, sync sha256, path, fs over an
+  in-memory FS mirrored to IndexedDB `bs-tcoaal` for saves/config, os/nw.gui stubs, local greenworks stub, nothing leaves the browser);
+  `bs_runtime.js` overrides App.redirect (16-hex names used as-is, else hashed, like the game), loaders (data/bitmap/audio stream/credits),
+  integrity check off, no host fingerprint, touch pad on coarse pointers (`?pad=1` forces it).
+- Boot: `index.html` (11 KB, inline loader) streams `b/<build>/boot.pak` = gzip text (minified engine bundle 1.38 MB -> 340 KB, DB JSON,
+  CLD without linesLUT) + binaries (Faustina subset woff2 16 KB, lossless WebP skins/IconSet/title) + tail (asset index + prefetch graph,
+  stbvorbis, linesLUT 377 KB gz). Engine runs as soon as its bytes arrive; title needs 1.29 MB. Edge (Pages) first with HF pre-resolved;
+  mid-stream switch to HF by Range on no-bytes/stall/slow. Boot pack cached in Cache API `tcoaal-boot` (warm boot = HTML only).
+- Assets: HF only, content-addressed `a/{img,aud,dat}-<sha10>.pak`, Range through the cached *.cdn.hf.co ticket, Cache API `tcoaal-a1`.
+  Static asset graph per map (events, tileset, parallax, faces/busts, pictures, audio, called common events, transfer targets);
+  packs ordered by BFS from map 15; prefetch on title (map 15 chain) and on every map (current, then neighbours), merged ranges, 2 streams.
+- Images: lossless WebP `-z 9 -exact`, every file verified RGBA-identical (1740/1740, 449.9 -> 251.7 MB). Audio untouched (Vorbis,
+  already streamed by the game's own stbvorbis worker).
+- Measured locally (LTE 20 Mbit/70 ms): title menu open 4.0 s (original files) -> 1.21 s desktop / 1.23 s mobile (first title frame 0.69 s);
+  New Game -> map 0.94-1.08 s (original on localhost unthrottled: 0.82 s, i.e. the game's own fades); warm reload 0.76 s, 0 boot bytes.

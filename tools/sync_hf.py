@@ -245,6 +245,16 @@ def stage_llq(out: Path):
     return write_release_manifest(out, "longlivethequeen", rel.get("build", "llq-r1"))
 
 
+TCOAAL_OUT = Path("/Volumes/Untitled/tcoaal/port/web/hf/thecoffinofandyandleyley")
+
+
+def stage_tcoaal(out: Path):
+    """The Coffin of Andy and Leyley: streamed boot pack + Range asset packs (img/aud/dat) per build dir."""
+    link_tree(TCOAAL_OUT, out)
+    builds = sorted(p.name for p in (TCOAAL_OUT / "b").iterdir() if p.is_dir() and not p.name.startswith("._"))
+    return write_release_manifest(out, "thecoffinofandyandleyley", builds[-1])
+
+
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "engine"
 ENGINE_V = "r3"
 
@@ -278,6 +288,7 @@ STAGERS = {
     "roadwarden": stage_roadwarden,
     "spunglass": stage_spunglass,
     "longlivethequeen": stage_llq,
+    "thecoffinofandyandleyley": stage_tcoaal,
 }
 
 
