@@ -317,3 +317,43 @@ Measured (live, Playwright, LTE 20 Mbit/70 ms, cold, r2):
 - Mobile emulation: ready 10.5 s, menu 14.1 s.
 - Heap in game: wasm 150–180 MB, GPU 40–80 MB.
 - Journeys verified: menu video + music, New Game, NVL text, sprites with dark tint, Search/Notes/Map/Settings, Save -> reload -> Load.
+
+## Long Live The Queen (live: https://branchstate.com/longlivethequeen/, build llq-r1, RU/EN)
+
+Source: `/Volumes/Untitled/llq/Long_Live_The_Queen.zip` (GOG 1.2.2, Ren'Py **6.12.2 / Python 2.6**, 1024x600, `llq.rpa`
+RPA-3.0 + loose official RU patch in `game/translations/ru`), never modified. Extracted to `llq/work/orig`, RPA to `llq/work/rpa`.
+No Docker, no pypy: the user forbids heavy installs on this Mac. Everything runs on system python3 and the 8.6 SDK python.
+
+Pipeline:
+1. Decompile: unrpyc master + own py3 SL1 screen printer. `port/tools/py2to3.py` = lib2to3 + AST pass (`/` -> `_bs_div`
+   int-aware, `round` -> half-up `_bs_round`, `cmp`/`sorted(cmp=)` -> `cmp_to_key`).
+2. `python3 llq/port/build_llq.py` (about 40 s) runs stage-1 `port_llq.py` (43 exact-count PATCHES) plus `WEB_PATCHES`/`WEB_INIT`,
+   compile+lint, shared engine r3, shards core/rare/sfx/extra, AAC music. `script_version.txt` 6,12,2 keeps 8.6 compat mode.
+3. `llq/port/stage_local.sh`, then `<SDK py3.12> tools/sync_hf.py longlivethequeen`, then push. Bump `BUILD` with `boot.js`.
+4. Local: `bs_serve.py ... 18850` + `?hf=/hf/`; `llq/port/test_web.mjs` (game coords 1024x600; `{until:label}`, `{waitlog}`, `{profile}`).
+   A hidden browser pane throttles rAF to 3/s and looks like a hang. Not a game bug.
+5. Debug hooks (query only): `?bsauto=<seed>` random full playthrough (scheduler, weekends, menus, weekly save),
+   `?bseval=<expr>` per label, `?bsloopwatch` stack sampler, `?lang=ru|en`.
+
+6.12 -> 8.6 semantics (each found by a real journey):
+- `exec(code, globals(), locals())` doesn't write back in py3: study() crashed at the first week (`old_value`).
+- `_exception` screen gets `traceback_exception`, not short/full.
+- RU strings file is bytes: set_language raised and silently reset to EN. Bytes parsing; the BOM branch referenced an undefined name.
+- 8.x collapses whitespace runs in dialogue: 797 RU keys keep double spaces, so 648 lines stayed English. Alias keys normalized.
+- SmartInput: text via TEXTINPUT / `KEYDOWN.unicode` (6.12 `.str`), the caret at `caret_pos`, the synthesized event fields.
+- `textbutton` with style S used `S_text` only if defined, else `button_text`; 8.x auto-creates it -> on-screen keyboard
+  labels were white, left and unbold. 6.12 rule restored for styles unknown after init.
+- Touch: Ren'Py's own `_touch_keyboard` covered the save screen. Off while naming; the game's keyboard opens above the modal namer.
+Shipped-game defects fixed: RU `moodbg`/`tutorial/moodcomposite` loose files showed RU art in EN (now per language);
+`translated_file_name` separator; tutorial sidebar images not translated; RU `keyboard` file was the remap *template*
+("This shows how to remap...") -> ЙЦУКЕН layout. Left as shipped: RU prettyprint registers under 'raw' (plain digits).
+
+Measured (live, Playwright, LTE 20 Mbit/70 ms, cold, r1):
+- Desktop: ready 10.3 s, main menu 10.3 s, 12.2 MB before the menu (shared engine 8.8 + start.zip 3.8), all from HF.
+- Mobile emulation: menu 9.5 s. Heap: wasm 62–64 MB, GPU peak 24 (desktop) / 44 MB (dpr3), memfs 12.6 MB.
+- Media on HF: core 9.8 MB, rare 11.5, extra 3.3, sfx 0.13, 28 music tracks 37 MB (source zip 50 MB).
+- Stats screen about 350 draw calls/frame; 61 fps Metal, about 30 fps swiftshader.
+- Autoplay full runs, 0 exceptions, every weekly save OK: EN seeds 1–4 (32/28/31/30 weeks: end_menu, death, end_loser x2),
+  RU seed 5 (28 weeks, death epilogue). About 95 menu choices.
+- UI journeys: tutorial both branches, scheduler, weekend map, Save with a typed name -> Load -> play on,
+  language switch persists, Checklist/Achievements, dossier, Outfit, Log (opens in a tab), mobile on-screen keyboard RU typing -> Save.
