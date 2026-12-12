@@ -228,6 +228,23 @@ def stage_spunglass(out: Path):
     return write_release_manifest(out, "spunglass", rel.get("build", "spunglass-r1"))
 
 
+LLQ_OUT = Path("/Volumes/Untitled/llq/port/sota_out")
+
+
+def stage_llq(out: Path):
+    """Long Live The Queen: boot files + shards + loose music streams (.m4a, played by URL with Range)."""
+    for name in ("index.json.gz", "start.zip.gz", "renpy.js.gz", "renpy-pre.js.gz"):
+        link(LLQ_OUT / name, out / name)
+    for p in sorted((LLQ_OUT / "media").glob("*.bin")):
+        if not p.name.startswith("._"):
+            link(p, out / "media" / p.name)
+    for p in sorted(LLQ_OUT.rglob("*.m4a")):
+        if p.is_file() and not p.name.startswith("._"):
+            link(p, out / p.relative_to(LLQ_OUT))
+    rel = json.loads((LLQ_OUT / "release.json").read_text("utf-8"))
+    return write_release_manifest(out, "longlivethequeen", rel.get("build", "llq-r1"))
+
+
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "engine"
 ENGINE_V = "r3"
 
@@ -239,7 +256,7 @@ def stage_engine(out: Path):
     for name in ("renpy.wasm.gz", "renpy.data.gz"):
         import gzip
         ref = hashlib.sha256(gzip.decompress((ENGINE_DIR / name).read_bytes())).hexdigest()
-        for game_out in (ROADWARDEN_OUT, SPUNGLASS_OUT):
+        for game_out in (ROADWARDEN_OUT, SPUNGLASS_OUT, LLQ_OUT):
             got = hashlib.sha256(gzip.decompress((game_out / name).read_bytes())).hexdigest()
             if got != ref:
                 raise SystemExit(f"engine mismatch: {game_out / name} != {ENGINE_DIR / name}")
@@ -257,6 +274,7 @@ STAGERS = {
     "analogue": stage_analogue,
     "roadwarden": stage_roadwarden,
     "spunglass": stage_spunglass,
+    "longlivethequeen": stage_llq,
 }
 
 

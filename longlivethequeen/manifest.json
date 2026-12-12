@@ -1,0 +1,9 @@
+{
+  "name": "Long Live The Queen",
+  "short_name": "Long Live The Queen",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#000000",
+  "theme_color": "#000000"
+}
