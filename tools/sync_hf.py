@@ -29,6 +29,7 @@ MILK_OUT = Path("/Volumes/Untitled/milk/sota_out")
 MILKOUT_OUT = Path("/Volumes/Untitled/milkoutside/sota_out")
 ANALOGUE_OUT = Path("/Volumes/Untitled/Analogue/port/sota_out")
 ROADWARDEN_OUT = Path("/Volumes/Untitled/roadwarden/port/sota_out")
+SPUNGLASS_OUT = Path("/Volumes/Untitled/SpunGlass/port/sota_out")
 
 
 def link(src: Path, dst: Path):
@@ -212,6 +213,21 @@ def stage_roadwarden(out: Path):
     return write_release_manifest(out, "roadwarden", rel.get("build", "roadwarden-r3"))
 
 
+def stage_spunglass(out: Path):
+    """Boot files + shards + loose streams (music/sounds .m4a, movies .mp4: played by URL with Range)."""
+    for name in ("index.json.gz", "start.zip.gz", "renpy.js.gz", "renpy-pre.js.gz"):
+        link(SPUNGLASS_OUT / name, out / name)
+    for p in sorted((SPUNGLASS_OUT / "media").glob("*.bin")):
+        if not p.name.startswith("._"):
+            link(p, out / "media" / p.name)
+    for top in ("music", "sounds", "movies"):
+        for p in sorted((SPUNGLASS_OUT / top).rglob("*")):
+            if p.is_file() and not p.name.startswith("._"):
+                link(p, out / p.relative_to(SPUNGLASS_OUT))
+    rel = json.loads((SPUNGLASS_OUT / "release.json").read_text("utf-8"))
+    return write_release_manifest(out, "spunglass", rel.get("build", "spunglass-r1"))
+
+
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "engine"
 ENGINE_V = "r3"
 
@@ -223,7 +239,7 @@ def stage_engine(out: Path):
     for name in ("renpy.wasm.gz", "renpy.data.gz"):
         import gzip
         ref = hashlib.sha256(gzip.decompress((ENGINE_DIR / name).read_bytes())).hexdigest()
-        for game_out in (ROADWARDEN_OUT,):
+        for game_out in (ROADWARDEN_OUT, SPUNGLASS_OUT):
             got = hashlib.sha256(gzip.decompress((game_out / name).read_bytes())).hexdigest()
             if got != ref:
                 raise SystemExit(f"engine mismatch: {game_out / name} != {ENGINE_DIR / name}")
@@ -240,6 +256,7 @@ STAGERS = {
     "milkoutside": stage_milkoutside,
     "analogue": stage_analogue,
     "roadwarden": stage_roadwarden,
+    "spunglass": stage_spunglass,
 }
 
 
