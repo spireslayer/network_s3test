@@ -233,7 +233,7 @@ LLQ_OUT = Path("/Volumes/Untitled/llq/port/sota_out")
 
 def stage_llq(out: Path):
     """Long Live The Queen: boot files + shards + loose music streams (.m4a, played by URL with Range)."""
-    for name in ("index.json.gz", "start.zip.gz", "renpy.js.gz", "renpy-pre.js.gz"):
+    for name in ("index.json.gz", "start.zip.br", "start-game.zip.br", "renpy.js.gz", "renpy-pre.js.gz", "engine/primary.wasm.br", "engine/secondary.wasm.br", "engine/renpy.data.br"):
         link(LLQ_OUT / name, out / name)
     for p in sorted((LLQ_OUT / "media").glob("*.bin")):
         if not p.name.startswith("._"):

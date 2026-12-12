@@ -14,9 +14,31 @@
   <link rel="icon" href="data:,">
   <link rel="preconnect" href="https://huggingface.co" crossorigin>
   <link rel="preconnect" href="https://us.aws.cdn.hf.co" crossorigin>
-  <link rel="modulepreload" href="./boot.js?v=r1">
-  <link rel="modulepreload" href="../lib/bs-renpy-boot.js?v=llq1">
-  <link rel="modulepreload" href="../lib/hf-transport.js?v=wd1">
+  <link rel="modulepreload" href="./boot.js?v=r2">
+  <link rel="modulepreload" href="../lib/bs-renpy-boot.js?v=llq2">
+  <link rel="modulepreload" href="../lib/hf-transport.js?v=br1">
+  <script>
+    // Cold visit: start the three boot-critical files at parse time instead of after the module graph runs.
+    // Same URLs/credentials as the loader's edge fetch, so they are reused. Skipped when this build is already
+    // in the Cache API (warm boot), when HF is forced or remembered as the working origin.
+    (function () {
+      try {
+        if (/[?&](hf|boot)=/.test(location.search)) return;
+        var o = JSON.parse(localStorage.getItem("bs-boot-origin") || "null");
+        if (o && o.o === "hf" && Date.now() - o.t < 2592e5) return;
+        var add = function () {
+          ["engine/primary.wasm.br", "engine/renpy.data.br", "start.zip.br"].forEach(function (n) {
+            var l = document.createElement("link");
+            l.rel = "preload"; l.as = "fetch"; l.crossOrigin = "anonymous"; l.fetchPriority = "high";
+            l.href = "./boot/" + n + "?v=r2";
+            document.head.appendChild(l);
+          });
+        };
+        if (!window.caches) return add();
+        caches.has("longlivethequeen-llq-r2").then(function (h) { if (!h) add(); }, add);
+      } catch (e) {}
+    })();
+  </script>
   <style>
     html { background: #000; font-family: system-ui, -apple-system, sans-serif; }
     body, html {
@@ -221,6 +243,6 @@
   <div id="ContextContainer"><a id="ContextButton">&#8801;</a><div id="ContextMenu" style="display:none"></div></div>
 
   <script src="../lib/bs-gpu.js?v=2"></script>
-  <script type="module" src="./boot.js?v=r1"></script>
+  <script type="module" src="./boot.js?v=r2"></script>
 </body>
 </html>

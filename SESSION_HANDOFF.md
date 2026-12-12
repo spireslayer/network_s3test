@@ -318,7 +318,7 @@ Measured (live, Playwright, LTE 20 Mbit/70 ms, cold, r2):
 - Heap in game: wasm 150–180 MB, GPU 40–80 MB.
 - Journeys verified: menu video + music, New Game, NVL text, sprites with dark tint, Search/Notes/Map/Settings, Save -> reload -> Load.
 
-## Long Live The Queen (live: https://branchstate.com/longlivethequeen/, build llq-r1, RU/EN)
+## Long Live The Queen (live: https://branchstate.com/longlivethequeen/, build llq-r2, RU/EN)
 
 Source: `/Volumes/Untitled/llq/Long_Live_The_Queen.zip` (GOG 1.2.2, Ren'Py **6.12.2 / Python 2.6**, 1024x600, `llq.rpa`
 RPA-3.0 + loose official RU patch in `game/translations/ru`), never modified. Extracted to `llq/work/orig`, RPA to `llq/work/rpa`.
@@ -357,3 +357,36 @@ Measured (live, Playwright, LTE 20 Mbit/70 ms, cold, r1):
   RU seed 5 (28 weeks, death epilogue). About 95 menu choices.
 - UI journeys: tutorial both branches, scheduler, weekend map, Save with a typed name -> Load -> play on,
   language switch persists, Checklist/Achievements, dossier, Outfit, Log (opens in a tab), mobile on-screen keyboard RU typing -> Save.
+
+### r2 boot (cold start 8.2 -> 3.2 s locally on LTE; all opt-in, other games untouched)
+Local LTE bench: `node llq/port/bench/boot_prof.mjs "http://127.0.0.1:18850/longlivethequeen/" out.json --gpu --lte [--mobile]`
+(edge path, no `?hf`). Each row is measured, main_menu label time:
+| step | menu | what |
+|---|---|---|
+| r1 | 8.18 s | 12.6 MB; `import decimal` in my `_bs_round` pulled stdlib-extra.zip (3.3 MB) onto the critical path |
+| exact Py2.6 round via math | | -1.4 s locally; `_bs_round` never even runs |
+| wasm-split along journeys | 5.93 | Binaryen v112 from Unity (read-only). primary = every function any profiled run executed |
+| Brotli boot files | 5.53 | streaming WASM brotli decoder (`lib/bsbrotli.wasm.gz`, 79 KB, Unity's emcc + il2cpp brotli) |
+| renpy/common bytecode in the cache | 4.41 | `llq/port/tools/common_bytecode.py`; script load 1118 -> 133 ms |
+| JS unpack of the starter | 4.37 | `PRE_UNPACK_JS` in renpy-pre.js instead of Python `unpack_web()` |
+| re-deflate .rpyc/.rpyb at zlib level 0 + drop `._*` junk | 3.96 | brotli sees pickles; 47 AppleDouble `._*.rpyc` (192 KB) were in start.zip |
+| starter in two halves | 3.59 | `start.zip.br` = main.py + renpy pyc (gates main); `start-game.zip.br` = game/ + renpy/common, fetched after the critical files, unpacked in background; `bootstrap.py` waits for `/bs_part2_ready` right after `import_all()` |
+| docstrings out of pyc + unused theme art | 3.39 | `tools/strip_docstrings.py` (3.12 co_consts[0] rule, dedup-safe); 10 `_theme_*` dirs never opened (FS probe) |
+| CJK codec tables zeroed in primary | 3.29 | 645 KB at a sha256-checked range; CJK codecs now raise clean Unicode errors |
+| preload + cache-lookup ordering | **3.17** | inline `<link rel=preload>` for primary/data/start.zip on cold visits; `gate` in `hfStreamGz` |
+Critical bytes before Python: primary 2.53 + stdlib 1.29 + engine half 1.02 MB; game half 1.70 MB rides along with interpreter start.
+6.77 MB before the menu (r1 12.6). That is the LTE bandwidth floor: the last byte lands ~3.0 s, then ~0.2 s CPU.
+
+Mechanics and guards:
+- `wasmprof/*.prof`: boot_menu, auto_ru (150 s autoplay), cov_desktop, cov_mobile (prefs/checklist/save/reload/load);
+  union 7,910 of 35,496 functions. Re-profile after any engine or script change (instrument: `wasm-split --instrument`,
+  `test_web.mjs --wasm=<inst.gz> --wasmprof=<out>`). A placeholder call before the secondary compiles reloads once with
+  the whole engine (`<game>-split-off` = BUILD, `?nosplit`). Verified 0 hits: EN/RU journeys + RU autoplay.
+- Chrome refuses sync `new WebAssembly.Module/Instance` above 8 MB on the main thread; the secondary (11 MiB) must be async.
+- renpy.data second tree-shake by usage (`stdlib_used.txt`) but never a name any reachable code imports
+  (`tools/import_closure.py`, try/except included): an attempted import of a lazy name blocks on the whole stdlib-extra.
+  getpath needs `os.pyc` etc. as landmarks even though they are frozen.
+- CJK zeroing self-disables if the engine changes (hash mismatch is logged). Brotli dictionary (woff2) and unicodedata stay.
+- DejaVuSans.woff2 is LLQ's only font: it must stay in the game half.
+- RU translations (289 KB br) are still in the shared game half: splitting per language needs the reload-resume flow.
+
