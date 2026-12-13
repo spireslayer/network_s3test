@@ -460,3 +460,14 @@ video, prof = CPU profile window, trace1 = scene readiness).
 - r2: pack names ride in pre.json, so their HF redirects resolve while the boot pack streams (live, the title BGM's first byte
   came 1.2 s after its request because the aud-pack ticket was only fetched after the whole boot pack).
 
+## Diagnostics HUD on the RPG Maker ports (tcoaal-r5, omori-r3)
+- One file, /Volumes/Untitled/tcoaal/port/web_src/bsdiag.js, inlined by both build_web.py (OMORI reads it from the TCOAAL tree).
+  ⓘ button + panel + Copy JSON + window.bsReadLog(); shortcut F12 or \ (e.code, with e.key fallback), captured so the game never sees it.
+  z-index 2147483000+: RPG Maker's ErrorPrinter (z 99) otherwise covers the panel buttons. HUD events stopPropagation (TouchInput is on document).
+- Measured, not estimated: loader counters (D.req / D.rx / D.dl / D.hit, bsStore.diag() queue), PIXI textureManager._managedTextures,
+  live AudioBuffers (createBuffer/decodeAudioData + FinalizationRegistry), longtask observer, Graphics.frameCount fps, bsFs save sync status.
+- Finding: TCOAAL title holds ~48.5 MiB decoded PCM (BGM buffered, not streamed like OMORI). Not changed yet.
+- Shortcut is now universal: VA-11 Hall-A got F12 / \ too; all ⓘ tooltips say "Диагностика (F12 / \)".
+- Covers (Dec 13 from /Volumes/Untitled/Soap): PNG sources -> lossless WebP + original PNG fallback; JPG sources -> jpegtran (lossless), no WebP.
+  All verified max per-channel diff 0. LLTQ cover is native 342x482.
+

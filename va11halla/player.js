@@ -209,6 +209,12 @@ hudDiagBtn.addEventListener("click", () => {
   diagPanel.hidden = !diagOpen;
   if (diagOpen) renderDiag();
 });
+// same shortcut as every Branchstate game: F12 or \ (physical key), captured before the game's own key handler
+addEventListener("keydown", e => {
+  if ((e.code === "F12" || e.code === "Backslash" || e.key === "F12" || e.key === "\\") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault(); e.stopImmediatePropagation(); hudDiagBtn.click();
+  }
+}, true);
 diagCopyBtn?.addEventListener("click", () => {
   navigator.clipboard?.writeText(JSON.stringify(collectTelemetry(), null, 2)).catch(() => {});
   diagCopyBtn.textContent = "Copied!";
