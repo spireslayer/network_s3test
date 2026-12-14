@@ -19,15 +19,15 @@ export function stripTags(s) {
     .replace(/\\"/g, '"')
 }
 
-// Safe DOM builder for Ren'Py rich text tags: {i}, {b}, {color=#...}, {size=N}
-export function renderRichText(container, rawText) {
+// Safe DOM builder for Ren'Py rich text tags: {i}, {b}, {color=#...}, {size=N}, {font=...}
+export function renderRichText(container, rawText, { resolveFont } = {}) {
   container.textContent = ""
   const s = String(rawText || "")
     .replace(/\[\[/g, "[")
     .replace(/\\n/g, "\n")
     .replace(/\\"/g, '"')
   const stack = [container]
-  const rx = /\{(\/?)(i|b|color|size|outlinecolor|w|p|nw|fast)(?:=([^}]*))?\}/g
+  const rx = /\{(\/?)(i|b|u|s|color|size|font|outlinecolor|alpha|cps|w|p|nw|fast)(?:=([^}]*))?\}/g
   let last = 0
   let m
   const appendText = (txt) => {
@@ -37,21 +37,34 @@ export function renderRichText(container, rawText) {
     appendText(s.slice(last, m.index))
     last = rx.lastIndex
     const [, close, tag, val] = m
-    if (tag === "w" || tag === "p" || tag === "nw" || tag === "fast" || tag === "outlinecolor") continue
+    if (tag === "w" || tag === "p" || tag === "nw" || tag === "fast" || tag === "outlinecolor" || tag === "cps") continue
     if (close) {
       if (stack.length > 1) stack.pop()
     } else {
       let el
       if (tag === "i") el = document.createElement("em")
       else if (tag === "b") el = document.createElement("strong")
+      else if (tag === "u") el = document.createElement("u")
+      else if (tag === "s") el = document.createElement("s")
       else {
         el = document.createElement("span")
         if (tag === "color" && val) {
           const hex = val.startsWith("#") ? val : "#" + val
           if (/^#[0-9a-fA-F]{3,8}$/.test(hex)) el.style.color = hex
         } else if (tag === "size" && val) {
-          const px = parseFloat(val)
-          if (Number.isFinite(px) && px > 8 && px < 140) el.style.fontSize = Math.round(px * 0.56) + "px"
+          if (val.startsWith("+") || val.startsWith("-")) {
+            const delta = parseFloat(val)
+            if (Number.isFinite(delta)) el.style.fontSize = `calc(1em + ${delta}px)`
+          } else {
+            const px = parseFloat(val)
+            if (Number.isFinite(px) && px > 6 && px < 260) el.style.fontSize = px + "px"
+          }
+        } else if (tag === "font" && val && resolveFont) {
+          const fam = resolveFont(val)
+          if (fam) el.style.fontFamily = fam
+        } else if (tag === "alpha" && val) {
+          const a = parseFloat(val)
+          if (Number.isFinite(a)) el.style.opacity = String(Math.max(0, Math.min(1, a)))
         }
       }
       stack[stack.length - 1].appendChild(el)
@@ -79,6 +92,7 @@ function warp(name, t) {
 export class BSEngine {
   constructor({
     boot,
+    ui = null,
     fetchChunk,
     fetchRuChunk,
     stage,
@@ -91,6 +105,7 @@ export class BSEngine {
     storagePrefix = "bs-stp-",
   }) {
     this.boot = boot
+    this.ui = ui
     this.fetchChunk = fetchChunk
     this.fetchRuChunk = fetchRuChunk
     this.stage = stage
@@ -105,6 +120,11 @@ export class BSEngine {
     this.layerOrder = boot.layers || ["master", "farback", "back", "front", "inyourface", "transient", "screens", "overlay"]
     this.parallaxMap = boot.parallax || { farback: 40, back: 20, front: -20, inyourface: -40 }
 
+    if (this.stage && ui?.shaders) this.stage.registerShaders(ui.shaders)
+    this.backdropOverride = null // Optional drawList items when main_menu or modal screen is active
+    this.ruUiStrings = null
+    this.inMainMenu = false
+
     this.chunks = new Map()
     this.chunkPromises = new Map()
     this.ruChunks = new Map()
@@ -114,7 +134,7 @@ export class BSEngine {
     this.layers = new Map(this.layerOrder.map((l) => [l, []]))
     this.overlayText = null
     this.current = null
-    this.lastSay = null // for `extend` speaker appending
+    this.lastSay = null // for `extend` speaker appending and keeping `screen say` under `screen choice`
     this.history = []
     this.backlog = []
     this.achievements = this._loadAchievements()
@@ -135,6 +155,10 @@ export class BSEngine {
       host: this._buildHost(),
     })
     this.vm.s.vars["_preferences.language"] = lang === "ru" ? "russian" : null
+    if (this.vm.s.vars["persistent.quick_menu"] === undefined) this.vm.s.vars["persistent.quick_menu"] = true
+    if (this.vm.s.vars["quick_menu"] === undefined) this.vm.s.vars["quick_menu"] = true
+    if (this.vm.s.vars["persistent.parallax_on"] === undefined) this.vm.s.vars["persistent.parallax_on"] = true
+    if (this.vm.s.vars["persistent.flickering"] === undefined) this.vm.s.vars["persistent.flickering"] = true
 
     this._raf = 0
     if (this.stage) this._startLoop()
@@ -300,14 +324,48 @@ export class BSEngine {
     }
   }
 
+  async ensureRuUi() {
+    if (this.ruUiStrings || !this.fetchRuChunk) return this.ruUiStrings
+    try {
+      const d = await this.fetchRuChunk("ui")
+      this.ruUiStrings = d?.str || {}
+    } catch {
+      this.ruUiStrings = {}
+    }
+    return this.ruUiStrings
+  }
+
   async setLang(lang) {
     this.lang = lang
     this.vm.s.vars["_preferences.language"] = lang === "ru" ? "russian" : null
-    if (lang === "ru" && this.activeChunkId) {
-      await this.ensureRuChunk(this.activeChunkId)
+    if (lang === "ru") {
+      await Promise.all([
+        this.ensureRuUi(),
+        this.activeChunkId ? this.ensureRuChunk(this.activeChunkId) : Promise.resolve(),
+      ])
     }
     if (this.current) this.onState(this.current)
+    else this.onState(null)
     if (this.overlayText) this.onOverlayText(this.localizeStr(this.activeChunkId, this.overlayText))
+  }
+
+  localizeUi(rawText) {
+    if (!rawText) return ""
+    let s = String(rawText)
+    if (this.lang === "ru") {
+      const hit = this.ruUiStrings?.[s] || this.boot.ruCharNames?.[s]
+      if (hit) s = hit
+    }
+    // Strip Ren'Py disambiguation prefix like {#file_time} or {#auto_page}
+    return s.replace(/^\{#[^}]*\}/, "")
+  }
+
+  findUiAsset(ref) {
+    if (!ref || !this.ui) return null
+    const low = String(ref).toLowerCase()
+    if (this.useMobileArt && this.ui.mobAssets?.[low]) return this.ui.mobAssets[low]
+    if (this.useMobileArt && this.ui.mobAssets?.[ref]) return this.ui.mobAssets[ref]
+    return this.ui.assets?.[low] || this.ui.assets?.[ref] || null
   }
 
   localizeWho(whoName) {
@@ -341,13 +399,61 @@ export class BSEngine {
     return stripTags(this.localizeStr(this.chunkIdForPc(pc), rawText))
   }
 
+  async newGame(label = null) {
+    this.inMainMenu = false
+    this.backdropOverride = null
+    this.layers = new Map(this.layerOrder.map((l) => [l, []]))
+    this.overlayText = null
+    this.current = null
+    this.lastSay = null
+    this.history = []
+    this.backlog = []
+    this.audio?.stopAll()
+    const fakeProgram = {
+      version: 1,
+      hash: this.boot.hash,
+      defaults: this.boot.defaults,
+      functions: this.boot.functions,
+      labels: this.boot.labels,
+      code: [],
+    }
+    const prevLang = this.vm.s.vars["_preferences.language"]
+    const prevQuick = this.vm.s.vars["persistent.quick_menu"]
+    this.vm = new VM(fakeProgram, null, {
+      project: true,
+      entry: label || this.boot.entry || "start",
+      host: this._buildHost(),
+    })
+    this.vm.s.vars["_preferences.language"] = prevLang
+    this.vm.s.vars["persistent.quick_menu"] = prevQuick ?? true
+    this.vm.s.vars["quick_menu"] = true
+    this.vm.s.vars["persistent.parallax_on"] = true
+    this.vm.s.vars["persistent.flickering"] = true
+    return this.start(label || this.boot.entry || "start")
+  }
+
+  enterMainMenu() {
+    this.inMainMenu = true
+    this.audio?.stopAll()
+    const mm = this.ui?.config?.main_menu_music
+    if (mm) {
+      const coord = this.findUiAsset(mm)
+      if (coord) this.audio?.play("music", [coord], { loop: true, fadein: 0.4 })
+    }
+    this.onState(null)
+  }
+
   async start(label = null) {
+    this.inMainMenu = false
+    this.backdropOverride = null
     if (label && Object.hasOwn(this.boot.labels, label)) {
       this.vm.s.pc = this.boot.labels[label]
     }
     const cid = this.chunkIdForPc(this.vm.s.pc)
     await this.ensureChunk(cid)
-    if (this.lang === "ru") await this.ensureRuChunk(cid)
+    if (this.lang === "ru") {
+      await Promise.all([this.ensureRuChunk(cid), this.ensureRuUi()])
+    }
     this.activeChunkId = cid
     this._prefetchSuccessors(cid)
     return this.step()
@@ -412,10 +518,16 @@ export class BSEngine {
         s.pc = next
         const [whoKey, rawWhat] = chunk.say[String(pc)] || [null, ""]
         let whoName = null
-        let whoColor = "#f0e8dc"
-        let whatColor = "#f2ece1"
+        let whoColor = "#ffffff"
+        let whatColor = "#ffffff"
         let outline = null
+        let whatOutlines = null
+        let whoOutlines = null
+        let whatStyle = null
+        let whoStyle = null
+        let whatTextAlign = null
         let hideWho = false
+        let charKey = whoKey
         let combinedParts = [{ pc, rawWhat }]
 
         if (whoKey === "extend" && this.lastSay) {
@@ -423,14 +535,25 @@ export class BSEngine {
           whoColor = this.lastSay.color
           whatColor = this.lastSay.whatColor
           outline = this.lastSay.outline
+          whatOutlines = this.lastSay.whatOutlines
+          whoOutlines = this.lastSay.whoOutlines
+          whatStyle = this.lastSay.whatStyle
+          whoStyle = this.lastSay.whoStyle
+          whatTextAlign = this.lastSay.whatTextAlign
           hideWho = this.lastSay.hideWho
+          charKey = this.lastSay.whoKey
           combinedParts = [...this.lastSay.parts, { pc, rawWhat }]
         } else {
           const ch = whoKey ? this.boot.characters[whoKey] : null
           whoName = ch ? ch.name : whoKey
-          whoColor = ch ? ch.color : "#f0e8dc"
-          whatColor = ch ? ch.what_color || "#f2ece1" : "#f2ece1"
-          outline = ch ? ch.outline : null
+          whoColor = ch?.color || ch?.who_color || "#ffffff"
+          whatColor = ch?.what_color || "#ffffff"
+          outline = ch?.outline || null
+          whatOutlines = ch?.what_outlines || null
+          whoOutlines = ch?.who_outlines || null
+          whatStyle = ch?.what_style || null
+          whoStyle = ch?.who_style || null
+          whatTextAlign = ch?.what_text_align ?? null
           hideWho = typeof whoColor === "string" && /^#[0-9a-fA-F]{6}00$/.test(whoColor)
         }
 
@@ -439,10 +562,16 @@ export class BSEngine {
           type: "say",
           pc,
           chunk: cid,
+          whoKey: charKey,
           who: whoName,
           color: whoColor,
           whatColor,
           outline,
+          whatOutlines,
+          whoOutlines,
+          whatStyle,
+          whoStyle,
+          whatTextAlign,
           hideWho,
           rawWhat,
           parts: combinedParts,
@@ -687,41 +816,72 @@ export class BSEngine {
     return boil
   }
 
+  _applyShaderTransform(tfName, props, uniforms) {
+    if (!tfName) return null
+    const uiTf = this.ui?.transforms?.[tfName]
+    if (!uiTf?.static) return null
+    let shader = null
+    for (const [k, v] of Object.entries(uiTf.static)) {
+      if (k === "shader" && typeof v === "string") shader = v
+      else if (k.startsWith("u_") && typeof v === "number") uniforms[k] = v
+      else if (typeof v === "number") props[k] = v
+    }
+    return shader
+  }
+
   _evalTransformProps(atList, inlineAtl, elapsedMs) {
     const props = {}
-    let boil = false
-    for (const tfName of atList || []) {
-      const nm = String(tfName).split("(")[0].trim()
-      if (/boil|jitter|distortion|warp/i.test(nm)) boil = true
+    const uniforms = {}
+    let shader = null
+    for (const rawTf of atList || []) {
+      const s = String(rawTf).trim()
+      const paren = s.indexOf("(")
+      const nm = (paren >= 0 ? s.slice(0, paren) : s).trim()
+      // Parse Position(xpos=..., ypos=..., ...) / Transform(...) kwargs directly!
+      if ((nm === "Position" || nm === "Transform") && paren >= 0) {
+        const inner = s.slice(paren + 1, s.lastIndexOf(")"))
+        const rx = /([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(-?[0-9]+(?:\.[0-9]+)?)/g
+        let m
+        while ((m = rx.exec(inner))) {
+          props[m[1]] = parseFloat(m[2])
+        }
+        continue
+      }
       if (nm === "left") Object.assign(props, { xalign: 0.15, yalign: 1.0 })
       else if (nm === "right") Object.assign(props, { xalign: 0.85, yalign: 1.0 })
       else if (nm === "center" || nm === "mid" || nm === "truecenter") {
         Object.assign(props, { xalign: 0.5, yalign: nm === "truecenter" ? 0.5 : 1.0 })
+      } else if (nm === "flip" || nm === "xflip") {
+        props.xzoom = -1.0
+      } else if (nm === "yflip") {
+        props.yzoom = -1.0
       }
+      const sh = this._applyShaderTransform(nm, props, uniforms)
+      if (sh) shader = sh
       const tf = this.boot.transforms?.[nm]
-      if (tf?.ops && this._applyAtlOps(tf.ops, elapsedMs, props)) boil = true
+      if (tf?.ops) this._applyAtlOps(tf.ops, elapsedMs, props)
     }
-    if (inlineAtl && this._applyAtlOps(inlineAtl, elapsedMs, props)) boil = true
-    return { props, boil }
+    if (inlineAtl) this._applyAtlOps(inlineAtl, elapsedMs, props)
+    return { props, shader, uniforms }
   }
 
   _resolveImage(name, elapsedMs, chunk, depth = 0) {
     if (!name || depth > 8) return null
     const [spec, owner] = this._findImageSpec(name, chunk)
     if (!spec) {
-      const coord = this._findAsset(name, chunk)
-      if (coord) return { kind: "image", coord, boil: false }
+      const coord = this._findAsset(name, chunk) || this.findUiAsset(name)
+      if (coord) return { kind: "image", coord, shader: null, uniforms: {} }
       if (name === "bg black" || name === "black") return { kind: "solid", color: "#000000" }
       return null
     }
     if (spec.kind === "solid") return { kind: "solid", color: spec.color || "#000000" }
     if (spec.kind === "null") return null
     if (spec.kind === "file") {
-      const coord = this._findAsset(spec.path, owner)
-      return coord ? { kind: "image", coord, boil: false } : null
+      const coord = this._findAsset(spec.path, owner) || this.findUiAsset(spec.path)
+      return coord ? { kind: "image", coord, shader: null, uniforms: {} } : null
     }
     if (spec.kind === "movie") {
-      const coord = this._findAsset(spec.play, owner)
+      const coord = this._findAsset(spec.play, owner) || this.findUiAsset(spec.play)
       return coord ? { kind: "movie", coord, loop: spec.loop !== false } : null
     }
     if (spec.kind === "switch") {
@@ -729,12 +889,31 @@ export class BSEngine {
         try {
           if (truth(this.vm.expr(cond))) {
             const sub = this._resolveImage(ref[0], elapsedMs, owner, depth + 1)
-            if (sub && ref[1] && /boil|jitter|distortion|warp/i.test(ref[1])) sub.boil = true
+            if (sub && ref[1]) {
+              const uniforms = sub.uniforms || {}
+              const extraProps = {}
+              const sh = this._applyShaderTransform(ref[1], extraProps, uniforms)
+              if (sh) sub.shader = sh
+              sub.uniforms = uniforms
+              if (Object.keys(extraProps).length) sub.extraProps = Object.assign(sub.extraProps || {}, extraProps)
+            }
             return sub
           }
         } catch {}
       }
       return null
+    }
+    if (spec.kind === "at") {
+      const sub = this._resolveImage(spec.src, elapsedMs, owner, depth + 1)
+      if (sub && spec.transform) {
+        const uniforms = sub.uniforms || {}
+        const extraProps = {}
+        const sh = this._applyShaderTransform(spec.transform, extraProps, uniforms)
+        if (sh) sub.shader = sh
+        sub.uniforms = uniforms
+        if (Object.keys(extraProps).length) sub.extraProps = Object.assign(sub.extraProps || {}, extraProps)
+      }
+      return sub
     }
     if (spec.kind === "atl") {
       const frames = []
@@ -791,23 +970,31 @@ export class BSEngine {
   _startLoop() {
     const tick = (now) => {
       const drawList = []
-      // Iterate in EXACT Ren'Py config.layers order (master -> farback -> back -> front -> inyourface)
-      for (const layerName of this.layerOrder) {
-        const list = this.layers.get(layerName)
-        if (!list || !list.length) continue
-        const parallax = this.parallaxMap[layerName] || 0
-        for (const it of list) {
-          const ch = this.chunks.get(it.chunkId)
-          const elapsed = now - it.startMs
-          const res = this._resolveImage(it.name, elapsed, ch)
-          if (!res) continue
-          const tf = this._evalTransformProps(it.at, it.inlineAtl, elapsed)
-          drawList.push({
-            ...res,
-            props: tf.props,
-            boil: !!(res.boil || tf.boil),
-            parallax,
-          })
+      if (this.backdropOverride && this.backdropOverride.length) {
+        for (const item of this.backdropOverride) drawList.push(item)
+      } else {
+        // Iterate in EXACT Ren'Py config.layers order (master -> farback -> back -> front -> inyourface)
+        const parallaxOn = this.vm.s.vars["persistent.parallax_on"] !== false
+        for (const layerName of this.layerOrder) {
+          const list = this.layers.get(layerName)
+          if (!list || !list.length) continue
+          const parallax = parallaxOn ? this.parallaxMap[layerName] || 0 : 0
+          for (const it of list) {
+            const ch = this.chunks.get(it.chunkId)
+            const elapsed = now - it.startMs
+            const res = this._resolveImage(it.name, elapsed, ch)
+            if (!res) continue
+            const tf = this._evalTransformProps(it.at, it.inlineAtl, elapsed)
+            const mergedProps = Object.assign({}, res.extraProps || {}, tf.props)
+            const mergedUniforms = Object.assign({}, res.uniforms || {}, tf.uniforms)
+            drawList.push({
+              ...res,
+              props: mergedProps,
+              shader: tf.shader || res.shader || null,
+              uniforms: mergedUniforms,
+              parallax,
+            })
+          }
         }
       }
       this.stage.render(drawList, now)

@@ -182,6 +182,14 @@ export class AudioMixer {
     }
   }
 
+  unlock() {
+    for (const st of this.channels.values()) {
+      if (st?.el && st.el.paused && st.el.src && !st.el.ended) {
+        st.el.play().catch(() => {})
+      }
+    }
+  }
+
   stopAll() {
     for (const ch of [...this.channels.keys()]) this.stop(ch, 0)
   }

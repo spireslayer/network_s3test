@@ -1,0 +1,1784 @@
+// General Ren'Py Screen Language 2 (SLScreen) + Style + Font + Action Runtime for bs_engine.
+// Renders any compiled game's `ui.json` declaratively in exact 1920x1080 virtual coordinates
+// (uniformly scaled to viewport), with zero game-specific hand-coded HTML layouts.
+import { renderRichText, stripTags } from "./engine.mjs"
+
+const V_W = 1920
+const V_H = 1080
+const MOVIE_WEB_MAX_BYTES = 25 * 1024 * 1024
+
+function truth(v) {
+  if (v === null || v === undefined || v === false || v === 0 || v === "") return false
+  if (Array.isArray(v)) return v.length > 0
+  if (v instanceof Set) return v.size > 0
+  if (typeof v === "object") return Object.keys(v).length > 0
+  return true
+}
+
+function posPx(val, total) {
+  if (val === 0) return 0
+  return Math.abs(val) <= 1.0 ? val * total : val
+}
+
+function outlinesToTextShadow(outlines) {
+  if (!Array.isArray(outlines) || !outlines.length) return ""
+  const parts = []
+  for (const row of outlines) {
+    if (!Array.isArray(row) || row.length < 2) continue
+    const r = Math.max(1, Number(row[0]) || 1)
+    const col = String(row[1] || "#000000")
+    const ox = Number(row[2]) || 0
+    const oy = Number(row[3]) || 0
+    const dirs = [
+      [-r, 0], [r, 0], [0, -r], [0, r],
+      [-r, -r], [r, -r], [-r, r], [r, r],
+    ]
+    for (const [dx, dy] of dirs) {
+      parts.push(`${dx + ox}px ${dy + oy}px ${Math.max(1, Math.round(r * 0.5))}px ${col}`)
+    }
+  }
+  return parts.join(", ")
+}
+
+function isTransparentHex(c) {
+  return typeof c === "string" && /^#[0-9a-fA-F]{6}00$/.test(c)
+}
+
+function formatSlotTime(ts) {
+  if (!ts) return ""
+  try {
+    return new Date(ts).toLocaleString(undefined, {
+      month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit",
+    })
+  } catch {
+    return ""
+  }
+}
+
+export class ScreenUI {
+  constructor({ root, engine, ui, fetchAsset, onActionHook }) {
+    this.root = root // 1920x1080 virtual DOM container
+    this.engine = engine
+    this.ui = ui
+    this.fetchAsset = fetchAsset
+    this.onActionHook = onActionHook || (() => {})
+
+    this.fontFamilies = new Map() // lowPath -> CSS family name
+    this.fontLoading = new Set()
+    this.imgUrls = new Map() // lowPath -> blob URL (or null while loading)
+    this.imgPromises = new Map()
+    this.imgDims = new Map() // lowPath -> [w, h]
+
+    this.menuStack = [] // e.g. ["main_menu"] or ["preferences"] or ["save"]
+    this.confirmModal = null // { message, yesAction, noAction }
+    this.filePage = 1
+    this.fileMode = "load" // "save" | "load"
+    this.autoMode = false
+    this.skipMode = false
+    this.autoTimer = null
+    this.skipTimer = null
+    this.muted = false
+    this.volumes = { music: 1.0, sound: 1.0, voice: 1.0 }
+    this.autoForwardTime = 15
+    this.hoveredChoiceIdx = -1
+    this.toastMsg = null
+    this.toastTimer = null
+    this.keyBindings = [] // active screen _key bindings
+
+    // Clean base styles for the virtual 1920x1080 layer
+    this.root.style.position = "absolute"
+    this.root.style.left = "0"
+    this.root.style.top = "0"
+    this.root.style.width = V_W + "px"
+    this.root.style.height = V_H + "px"
+    this.root.style.transformOrigin = "0 0"
+    this.root.style.pointerEvents = "none"
+    this.root.style.userSelect = "none"
+    this.root.style.overflow = "hidden"
+
+    this._onKeyDown = (e) => this._handleKey(e)
+    window.addEventListener("keydown", this._onKeyDown)
+
+    // Preload primary fonts (fast ~87KB Kelmscott + active language font)
+    this._preloadPrimaryFonts()
+  }
+
+  destroy() {
+    window.removeEventListener("keydown", this._onKeyDown)
+    this.stopAuto()
+    this.stopSkip()
+    for (const url of this.imgUrls.values()) {
+      if (url) URL.revokeObjectURL(url)
+    }
+  }
+
+  fitTo(wrapW, wrapH) {
+    const scale = Math.min(wrapW / V_W, wrapH / V_H)
+    const ox = (wrapW - V_W * scale) * 0.5
+    const oy = (wrapH - V_H * scale) * 0.5
+    this.root.style.transform = `translate(${ox.toFixed(2)}px, ${oy.toFixed(2)}px) scale(${scale.toFixed(6)})`
+  }
+
+  _langKey() {
+    return this.engine.lang === "ru" ? "russian" : null
+  }
+
+  _activeGui() {
+    const base = this.ui.gui || {}
+    const lang = this._langKey()
+    const ov = lang ? this.ui.langOverrides?.[lang]?.gui : null
+    return ov ? Object.assign({}, base, ov) : base
+  }
+
+  _activeConfig() {
+    const base = this.ui.config || {}
+    const lang = this._langKey()
+    const ovScale = lang ? this.ui.langOverrides?.[lang]?.ftfont_scale : null
+    if (!ovScale) return base
+    return Object.assign({}, base, { ftfont_scale: Object.assign({}, base.ftfont_scale || {}, ovScale) })
+  }
+
+  _resolveStyle(name, stylePrefix = null, extra = null) {
+    const baseStyles = this.ui.styles || {}
+    const lang = this._langKey()
+    const langStyles = lang ? this.ui.langOverrides?.[lang]?.styles || {} : {}
+    const lookup = (sn) => {
+      if (!sn) return null
+      const a = baseStyles[sn]
+      const b = langStyles[sn]
+      if (!a && !b) return null
+      return b ? Object.assign({}, a || {}, b) : a
+    }
+    const merged = Object.assign({}, lookup("default") || {})
+    if (name && name !== "default") {
+      Object.assign(merged, lookup(name) || {})
+    }
+    if (stylePrefix && name) {
+      const prefName = `${stylePrefix}_${name}`
+      const pHit = lookup(prefName)
+      if (pHit) Object.assign(merged, pHit)
+    } else if (stylePrefix && !name) {
+      const pHit = lookup(stylePrefix)
+      if (pHit) Object.assign(merged, pHit)
+    }
+    if (extra) {
+      for (const [k, v] of Object.entries(extra)) {
+        if (v !== undefined && v !== null) merged[k] = v
+      }
+    }
+    return merged
+  }
+
+  _fontFamilyFor(fontPath) {
+    if (!fontPath) return 'Georgia, "Times New Roman", serif'
+    const low = String(fontPath).toLowerCase()
+    if (low.includes("dejavusans")) {
+      return '"DejaVu Sans", "Liberation Sans", "Helvetica Neue", Arial, sans-serif'
+    }
+    if (this.fontFamilies.has(low)) return this.fontFamilies.get(low)
+    const coord = this.engine.findUiAsset(low) || this.engine.findUiAsset(fontPath)
+    if (!coord) return 'Georgia, "Times New Roman", serif'
+    const fam = "BSFont_" + low.replace(/[^a-z0-9]/gi, "_")
+    const fallback = low.includes("amatic") || low.includes("dokdo")
+      ? `"${fam}", Georgia, serif`
+      : low.includes("sans")
+        ? `"${fam}", "DejaVu Sans", sans-serif`
+        : `"${fam}", Georgia, "Times New Roman", serif`
+    this.fontFamilies.set(low, fallback)
+    if (!this.fontLoading.has(low)) {
+      this.fontLoading.add(low)
+      Promise.resolve(this.fetchAsset(coord))
+        .then((blob) => blob.arrayBuffer())
+        .then((buf) => {
+          const ff = new FontFace(fam, buf)
+          return ff.load().then((loaded) => {
+            document.fonts.add(loaded)
+            this.render()
+          })
+        })
+        .catch(() => {})
+    }
+    return fallback
+  }
+
+  _preloadPrimaryFonts() {
+    const gui = this._activeGui()
+    if (gui.text_font) this._fontFamilyFor(gui.text_font)
+    if (gui.interface_text_font) this._fontFamilyFor(gui.interface_text_font)
+    // Also warm AmaticSC-Bold (146 KB) for Princess lines
+    this._fontFamilyFor("gui/fonts/AmaticSC-Bold.ttf")
+  }
+
+  _fontScaleFor(fontPath) {
+    if (!fontPath) return 1
+    const scales = this._activeConfig().ftfont_scale || {}
+    if (scales[fontPath]) return scales[fontPath]
+    const low = String(fontPath).toLowerCase()
+    for (const [k, v] of Object.entries(scales)) {
+      if (k.toLowerCase() === low) return v
+    }
+    return 1
+  }
+
+  _getImgUrl(path, onReady) {
+    if (!path) return null
+    const low = String(path).toLowerCase()
+    if (this.imgUrls.has(low)) return this.imgUrls.get(low)
+    const coord = this.engine.findUiAsset(low) || this.engine.findUiAsset(path)
+    if (!coord) {
+      this.imgUrls.set(low, "")
+      return ""
+    }
+    this.imgUrls.set(low, null)
+    if (!this.imgPromises.has(low)) {
+      const p = Promise.resolve(this.fetchAsset(coord))
+        .then((blob) => {
+          const url = URL.createObjectURL(blob)
+          this.imgUrls.set(low, url)
+          // Measure natural pixel size so mobile-art 0.5x GUI sprites scale cleanly
+          const img = new Image()
+          img.onload = () => {
+            const scale = this.engine.stage?.packScale?.(coord) || 1
+            this.imgDims.set(low, [img.naturalWidth * scale, img.naturalHeight * scale])
+            if (onReady) onReady(url)
+            else this.render()
+          }
+          img.src = url
+          return url
+        })
+        .catch(() => {
+          this.imgUrls.set(low, "")
+          return ""
+        })
+      this.imgPromises.set(low, p)
+    }
+    return null
+  }
+
+  _resolveAutoImage(tpl, state = "idle") {
+    if (!tpl) return null
+    let list = null
+    if (Array.isArray(tpl)) list = tpl
+    else if (typeof tpl === "string" && tpl.startsWith("[") && tpl.endsWith("]")) {
+      list = tpl.slice(1, -1).split(",").map((s) => s.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean)
+    }
+    if (list) {
+      for (const item of list) {
+        const hit = this._resolveAutoImage(item, state)
+        if (hit) return hit
+      }
+      return null
+    }
+    const cand = tpl.includes("%s") ? tpl.replace(/%s/g, state) : tpl.replace(/\[prefix_\]/g, state ? state + "_" : "")
+    if (this.engine.findUiAsset(cand)) return cand
+    if (state !== "idle") {
+      const fb = tpl.includes("%s") ? tpl.replace(/%s/g, "idle") : tpl.replace(/\[prefix_\]/g, "idle_")
+      if (this.engine.findUiAsset(fb)) return fb
+    }
+    return null
+  }
+
+  showMainMenu() {
+    this.stopAuto()
+    this.stopSkip()
+    this.confirmModal = null
+    this.menuStack = ["main_menu"]
+    this.engine.enterMainMenu()
+    this._syncBackdrop()
+    this.render()
+  }
+
+  openScreen(name) {
+    this.stopAuto()
+    this.stopSkip()
+    if (name === "save") this.fileMode = "save"
+    else if (name === "load") this.fileMode = "load"
+    if (name === "main_menu") {
+      this.showMainMenu()
+      return
+    }
+    const idx = this.menuStack.indexOf(name)
+    if (idx >= 0) this.menuStack.splice(idx, 1)
+    this.menuStack.push(name)
+    this._syncBackdrop()
+    this.render()
+  }
+
+  closeTopScreen() {
+    if (this.confirmModal) {
+      this.confirmModal = null
+      this.render()
+      return
+    }
+    if (this.menuStack.length > 0) {
+      const top = this.menuStack[this.menuStack.length - 1]
+      if (top === "main_menu" && this.engine.inMainMenu) return
+      this.menuStack.pop()
+      this._syncBackdrop()
+      this.render()
+    }
+  }
+
+  toggleScreen(name) {
+    const idx = this.menuStack.indexOf(name)
+    if (idx >= 0) {
+      this.menuStack.splice(idx, 1)
+      this._syncBackdrop()
+      this.render()
+    } else {
+      this.openScreen(name)
+    }
+  }
+
+  inGameMenu() {
+    return this.menuStack.length > 0 || !!this.confirmModal
+  }
+
+  _syncBackdrop() {
+    const top = this.menuStack[this.menuStack.length - 1]
+    if (top === "main_menu") {
+      const items = []
+      const staticCoord = this.engine.findUiAsset("images/menu/menu static.png") || this.engine.findUiAsset("menu static")
+      const logoCoord = this.engine.findUiAsset("images/menu/logo_menu_pristine.png") || this.engine.findUiAsset("logo_menu_pristine")
+      const distTf = this.ui.transforms?.distortion?.static || {}
+      const flickerOn = this.engine.vm.s.vars["persistent.performance_mode"] !== true && this.engine.vm.s.vars["persistent.flickering"] !== false
+      if (staticCoord) {
+        items.push({
+          kind: "image",
+          coord: staticCoord,
+          props: { xalign: 0.5, yalign: 0.5 },
+          shader: flickerOn ? distTf.shader || "distortion_perlin" : null,
+          uniforms: distTf,
+          parallax: 0,
+        })
+      }
+      if (logoCoord) {
+        items.push({
+          kind: "image",
+          coord: logoCoord,
+          props: { xalign: 0.5, yalign: 0.5 },
+          shader: null,
+          uniforms: {},
+          parallax: 0,
+        })
+      }
+      this.engine.backdropOverride = items
+    } else if (top === "language_select_menu") {
+      const bgCoord = this.engine.findUiAsset("images/_sprites/special/farback quiet p.png")
+      const distTf = this.ui.transforms?.distortion?.static || {}
+      this.engine.backdropOverride = bgCoord
+        ? [{ kind: "image", coord: bgCoord, props: { xalign: 0.5, yalign: 0.5 }, shader: distTf.shader || "distortion_perlin", uniforms: distTf, parallax: 0 }]
+        : [{ kind: "solid", color: "#0b0a0a", props: {} }]
+    } else if (top && top !== "say" && top !== "choice" && this.engine.inMainMenu) {
+      // Keep main_menu backdrop behind preferences/load when opened from main_menu
+      const staticCoord = this.engine.findUiAsset("images/menu/menu static.png")
+      this.engine.backdropOverride = staticCoord
+        ? [{ kind: "image", coord: staticCoord, props: { xalign: 0.5, yalign: 0.5 }, shader: null, uniforms: {}, parallax: 0 }]
+        : null
+    } else {
+      this.engine.backdropOverride = null
+    }
+  }
+
+  showToast(msg, ms = 2200) {
+    this.toastMsg = msg
+    clearTimeout(this.toastTimer)
+    this.toastTimer = setTimeout(() => {
+      this.toastMsg = null
+      this.render()
+    }, ms)
+    this.render()
+  }
+
+  toggleAuto() {
+    if (this.autoMode) this.stopAuto()
+    else {
+      this.stopSkip()
+      this.autoMode = true
+      this._scheduleAuto()
+      this.render()
+    }
+  }
+
+  stopAuto() {
+    this.autoMode = false
+    clearTimeout(this.autoTimer)
+    this.autoTimer = null
+  }
+
+  _scheduleAuto() {
+    clearTimeout(this.autoTimer)
+    if (!this.autoMode || this.inGameMenu()) return
+    const cur = this.engine.current
+    if (!cur || cur.type !== "say") {
+      this.stopAuto()
+      this.render()
+      return
+    }
+    const ms = Math.max(900, Math.min(8000, this.autoForwardTime * 220))
+    this.autoTimer = setTimeout(async () => {
+      if (!this.autoMode || this.inGameMenu()) return
+      if (this.engine.current?.type === "say") {
+        await this.engine.step()
+        this._scheduleAuto()
+      } else {
+        this.stopAuto()
+        this.render()
+      }
+    }, ms)
+  }
+
+  toggleSkip() {
+    if (this.skipMode) this.stopSkip()
+    else {
+      this.stopAuto()
+      this.skipMode = true
+      this._scheduleSkip()
+      this.render()
+    }
+  }
+
+  stopSkip() {
+    this.skipMode = false
+    clearTimeout(this.skipTimer)
+    this.skipTimer = null
+  }
+
+  _scheduleSkip() {
+    clearTimeout(this.skipTimer)
+    if (!this.skipMode || this.inGameMenu()) return
+    const cur = this.engine.current
+    if (!cur || cur.type === "menu" || cur.type === "end") {
+      this.stopSkip()
+      this.render()
+      return
+    }
+    this.skipTimer = setTimeout(async () => {
+      if (!this.skipMode || this.inGameMenu()) return
+      if (this.engine.current?.type === "say" || this.engine.current?.type === "pause") {
+        await this.engine.step()
+        this._scheduleSkip()
+      } else {
+        this.stopSkip()
+        this.render()
+      }
+    }, 65)
+  }
+
+  // ---------- Expression & Action Evaluator for Compiled SLScreen AST ----------
+
+  _eval(expr, scope) {
+    if (expr === null || expr === undefined) return null
+    if (!Array.isArray(expr)) return expr
+    const op = expr[0]
+    switch (op) {
+      case "lit": return expr[1]
+      case "var": return this._readVar(expr[1], scope)
+      case "attr": {
+        const obj = this._eval(expr[1], scope)
+        return obj != null ? obj[expr[2]] : null
+      }
+      case "idx": {
+        const obj = this._eval(expr[1], scope)
+        const k = this._eval(expr[2], scope)
+        return obj != null ? obj[k] : null
+      }
+      case "list": return expr[1].map((e) => this._eval(e, scope))
+      case "dict": {
+        const o = {}
+        for (const [k, v] of expr[1]) o[this._eval(k, scope)] = this._eval(v, scope)
+        return o
+      }
+      case "not": return !truth(this._eval(expr[1], scope))
+      case "neg": return -Number(this._eval(expr[1], scope) || 0)
+      case "pos": return +Number(this._eval(expr[1], scope) || 0)
+      case "bin": {
+        const a = this._eval(expr[2], scope)
+        const b = this._eval(expr[3], scope)
+        switch (expr[1]) {
+          case "+": return typeof a === "string" || typeof b === "string" ? String(a ?? "") + String(b ?? "") : Number(a || 0) + Number(b || 0)
+          case "-": return Number(a || 0) - Number(b || 0)
+          case "*": return Number(a || 0) * Number(b || 0)
+          case "/": return Number(b) ? Number(a || 0) / Number(b) : 0
+          case "//": return Number(b) ? Math.floor(Number(a || 0) / Number(b)) : 0
+          case "%": return Number(b) ? Number(a || 0) % Number(b) : 0
+        }
+        return null
+      }
+      case "and": {
+        let last = true
+        for (const e of expr[1]) {
+          last = this._eval(e, scope)
+          if (!truth(last)) return last
+        }
+        return last
+      }
+      case "or": {
+        let last = false
+        for (const e of expr[1]) {
+          last = this._eval(e, scope)
+          if (truth(last)) return last
+        }
+        return last
+      }
+      case "cmp": {
+        const ops = expr[1]
+        const vals = expr[2].map((e) => this._eval(e, scope))
+        for (let i = 0; i < ops.length; i++) {
+          const a = vals[i], b = vals[i + 1], c = ops[i]
+          let ok = false
+          if (c === "==") ok = a === b
+          else if (c === "!=") ok = a !== b
+          else if (c === "<") ok = a < b
+          else if (c === "<=") ok = a <= b
+          else if (c === ">") ok = a > b
+          else if (c === ">=") ok = a >= b
+          else if (c === "in") ok = Array.isArray(b) ? b.includes(a) : typeof b === "string" ? b.includes(String(a)) : !!(b && a in b)
+          else if (c === "not_in") ok = !(Array.isArray(b) ? b.includes(a) : typeof b === "string" ? b.includes(String(a)) : !!(b && a in b))
+          if (!ok) return false
+        }
+        return true
+      }
+      case "ifexp": return truth(this._eval(expr[1], scope)) ? this._eval(expr[2], scope) : this._eval(expr[3], scope)
+      case "fstr": return expr[1].map((e) => String(this._eval(e, scope) ?? "")).join("")
+      case "call": return this._evalCall(expr[1], expr[2] || [], expr[3] || {}, scope)
+      case "call_expr": return { __action__: "noop" }
+      case "raw": return null
+    }
+    return null
+  }
+
+  _readVar(name, scope) {
+    if (scope && Object.prototype.hasOwnProperty.call(scope, name)) return scope[name]
+    if (name === "True") return true
+    if (name === "False") return false
+    if (name === "None") return null
+    if (name === "main_menu") return this.engine.inMainMenu
+    if (name === "_in_replay") return false
+    if (name === "quick_menu") return this.engine.vm.s.vars["quick_menu"] !== false
+    if (name === "_history_list") return this.engine.backlog.map((h) => ({ who: h.who ? this.engine.localizeWho(h.who) : null, what: this.engine.localizeSayRaw(h.pc, h.rawWhat) }))
+    if (name === "renpy.newest_slot") {
+      const keys = Object.keys(this.engine.saveSlots)
+      return keys.length ? keys[0] : null
+    }
+    if (name === "_preferences.language") return this._langKey()
+    if (name.startsWith("gui.")) {
+      const k = name.slice(4)
+      const g = this._activeGui()
+      return g[k] ?? null
+    }
+    if (name.startsWith("config.")) {
+      const k = name.slice(7)
+      const c = this._activeConfig()
+      if (k in c) return c[k]
+      if (k === "has_autosave" || k === "has_quicksave" || k === "has_music" || k === "has_sound" || k === "has_voice") return true
+      return null
+    }
+    // Check dot-paths in scope first (e.g. i.caption, h.who)
+    const dot = name.indexOf(".")
+    if (dot > 0 && scope && Object.prototype.hasOwnProperty.call(scope, name.slice(0, dot))) {
+      let cur = scope[name.slice(0, dot)]
+      for (const part of name.slice(dot + 1).split(".")) {
+        cur = cur != null ? cur[part] : null
+      }
+      return cur
+    }
+    if (name in this.engine.vm.s.vars) return this.engine.vm.s.vars[name]
+    if (name in (this.engine.boot.defaults || {})) return this.engine.boot.defaults[name]
+    return null
+  }
+
+  _evalCall(fname, rawArgs, rawKw, scope) {
+    const evalArgs = () => rawArgs.map((a) => this._eval(a, scope))
+    const evalKw = () => {
+      const o = {}
+      for (const [k, v] of Object.entries(rawKw)) o[k] = this._eval(v, scope)
+      return o
+    }
+    if (fname === "_" || fname === "__") {
+      const [s] = evalArgs()
+      return this.engine.localizeUi(s)
+    }
+    if (fname === "renpy.variant") {
+      const [v] = evalArgs()
+      if (v === "web") return true
+      if (v === "mobile" || v === "touch" || v === "small") return navigator.maxTouchPoints > 0 && window.innerWidth < 960
+      if (v === "pc") return false // Hide Steam/Discord/Quit desktop buttons on web
+      if (v === "console" || v === "steam_deck" || v === "console_nintendo_switch") return false
+      return false
+    }
+    if (fname === "renpy.get_screen") {
+      const [n] = evalArgs()
+      return this.menuStack.includes(n)
+    }
+    if (fname === "renpy.filter_text_tags") {
+      const [s] = evalArgs()
+      return stripTags(s || "")
+    }
+    if (fname === "enumerate") {
+      const [arr] = evalArgs()
+      return Array.isArray(arr) ? arr.map((item, idx) => [idx, item]) : []
+    }
+    if (fname === "range") {
+      const a = evalArgs()
+      const start = a.length >= 2 ? Number(a[0]) : 0
+      const end = a.length >= 2 ? Number(a[1]) : Number(a[0] || 0)
+      const out = []
+      for (let i = start; i < end; i++) out.push(i)
+      return out
+    }
+    if (fname === "len") {
+      const [x] = evalArgs()
+      return x ? x.length || 0 : 0
+    }
+    if (fname === "str") return String(evalArgs()[0] ?? "")
+    if (fname === "int") return parseInt(evalArgs()[0] ?? 0, 10) || 0
+    if (fname === "Movie") return { __movie__: evalKw() }
+    if (fname === "Null") return { __null__: evalKw() }
+    if (fname === "SideImage") return null
+    if (fname === "ui.adjustment") return { __adj__: true, scrollEl: null }
+    if (fname === "FilePageNameInputValue") {
+      const kw = evalKw()
+      return { __pageName__: true, pattern: kw.pattern || "Page {}", auto: kw.auto || "Automatic saves", quick: kw.quick || "Quick saves" }
+    }
+    if (fname === "FileScreenshot") {
+      const [slot] = evalArgs()
+      const key = `${this.filePage}-${slot}`
+      return { __screenshot__: this.engine.saveSlots[key]?.thumb || null }
+    }
+    if (fname === "FileTime") {
+      const [slot] = evalArgs()
+      const kw = evalKw()
+      const key = `${this.filePage}-${slot}`
+      const rec = this.engine.saveSlots[key]
+      return rec?.ts ? formatSlotTime(rec.ts) : kw.empty || this.engine.localizeUi("empty slot")
+    }
+    if (fname === "FileSaveName") {
+      const [slot] = evalArgs()
+      const key = `${this.filePage}-${slot}`
+      return this.engine.saveSlots[key]?.desc || ""
+    }
+    // Screen Actions (returned as declarative descriptors and executed on click/event)
+    return { __action__: fname, args: evalArgs(), kw: evalKw() }
+  }
+
+  _isActionSelected(act) {
+    if (!act) return false
+    if (Array.isArray(act)) return act.some((a) => this._isActionSelected(a))
+    if (typeof act !== "object" || !act.__action__) return false
+    const { __action__: fn, args = [] } = act
+    if (fn === "InvertSelected") return !this._isActionSelected(args[0])
+    if (fn === "Preference") {
+      const [k, v] = args
+      if (k === "auto-forward") return this.autoMode
+      if (k === "all mute") return this.muted
+      if (k === "display") return v === "fullscreen" ? !!document.fullscreenElement : !document.fullscreenElement
+      if (k === "skip") return !!this.engine.vm.s.vars["preferences.skip_unseen"]
+      if (k === "after choices") return !!this.engine.vm.s.vars["preferences.skip_after_choices"]
+      if (k === "transitions") return this.engine.vm.s.vars["preferences.transitions"] !== 0
+    }
+    if (fn === "Skip") return this.skipMode
+    if (fn === "Language") {
+      const cur = this._langKey()
+      return (args[0] || null) === cur
+    }
+    if (fn === "ShowMenu") return this.menuStack[this.menuStack.length - 1] === args[0]
+    if (fn === "FilePage") return String(this.filePage) === String(args[0])
+    if (fn === "SetVariable") return this.engine.vm.s.vars[args[0]] === args[1]
+    return false
+  }
+
+  async _runAction(act) {
+    if (!act) return
+    if (Array.isArray(act)) {
+      for (const a of act) await this._runAction(a)
+      return
+    }
+    if (typeof act === "function") {
+      await act()
+      return
+    }
+    if (typeof act !== "object" || !act.__action__) return
+    const { __action__: fn, args = [], kw = {} } = act
+    this.onActionHook(fn, args, kw)
+
+    switch (fn) {
+      case "Start":
+        this.menuStack = []
+        this.confirmModal = null
+        await this.engine.newGame(args[0] || null)
+        this._syncBackdrop()
+        this.render()
+        return
+      case "Continue": {
+        const newest = this.engine._buildHost()["renpy.newest_slot"]([""])
+        if (newest && this.engine.saveSlots[newest]) {
+          this.menuStack = []
+          this.confirmModal = null
+          this.engine.inMainMenu = false
+          await this.engine.loadSlot(newest)
+          this._syncBackdrop()
+          this.render()
+        } else {
+          await this._runAction({ __action__: "Start", args: [] })
+        }
+        return
+      }
+      case "ShowMenu": {
+        const target = args[0] || "save"
+        if (target === "help") {
+          this.showToast("Click / Space: Advance • Esc: Menu • Scroll: Choices • Backspace: Rollback")
+          return
+        }
+        if (target === "gallery") {
+          this.showToast("Memories gallery unlocks after completing routes.")
+          return
+        }
+        this.openScreen(target)
+        return
+      }
+      case "Return":
+        this.closeTopScreen()
+        return
+      case "Show":
+        if (args[0] || kw.screen) this.openScreen(args[0] || kw.screen)
+        return
+      case "Hide":
+        if (args[0] || kw.screen) {
+          const nm = args[0] || kw.screen
+          const idx = this.menuStack.indexOf(nm)
+          if (idx >= 0) this.menuStack.splice(idx, 1)
+          this._syncBackdrop()
+          this.render()
+        }
+        return
+      case "ToggleScreen": {
+        const nm = args[0]
+        if (nm === "_accessibility") {
+          this.openScreen("preferences")
+          return
+        }
+        if (nm) this.toggleScreen(nm)
+        return
+      }
+      case "MainMenu":
+        if (kw.confirm === false) {
+          this.showMainMenu()
+        } else {
+          this.confirmModal = {
+            message: "Are you sure you want to return to the main menu?\nThis will lose unsaved progress.",
+            yesAction: () => {
+              this.confirmModal = null
+              this.showMainMenu()
+            },
+            noAction: () => {
+              this.confirmModal = null
+              this.render()
+            },
+          }
+          this.render()
+        }
+        return
+      case "Confirm":
+        this.confirmModal = {
+          message: args[0] || kw.message || "Are you sure?",
+          yesAction: kw.yes || args[1],
+          noAction: kw.no || args[2] || (() => { this.confirmModal = null; this.render() }),
+        }
+        this.render()
+        return
+      case "Rollback":
+        this.stopAuto()
+        this.stopSkip()
+        this.engine.rollback()
+        this.render()
+        return
+      case "Skip":
+        this.toggleSkip()
+        return
+      case "Preference": {
+        const [k, v] = args
+        if (k === "auto-forward") this.toggleAuto()
+        else if (k === "display") {
+          if (v === "fullscreen" && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {})
+          else if (v === "window" && document.fullscreenElement) document.exitFullscreen?.().catch(() => {})
+        } else if (k === "all mute") {
+          this.muted = !this.muted
+          this._applyVolumes()
+        } else if (k === "skip") {
+          this.engine.vm.s.vars["preferences.skip_unseen"] = !this.engine.vm.s.vars["preferences.skip_unseen"]
+        } else if (k === "after choices") {
+          this.engine.vm.s.vars["preferences.skip_after_choices"] = !this.engine.vm.s.vars["preferences.skip_after_choices"]
+        } else if (k === "transitions") {
+          this.engine.vm.s.vars["preferences.transitions"] = this.engine.vm.s.vars["preferences.transitions"] === 0 ? 2 : 0
+        }
+        this.render()
+        return
+      }
+      case "InvertSelected":
+        await this._runAction(args[0])
+        return
+      case "Language": {
+        const lang = args[0]
+        if (lang === null || lang === undefined || lang === "english") {
+          await this.engine.setLang("en")
+          this._preloadPrimaryFonts()
+          this.render()
+        } else if (lang === "russian") {
+          await this.engine.setLang("ru")
+          this._preloadPrimaryFonts()
+          this.render()
+        } else {
+          this.showToast(`Language "${lang}" pack not loaded in web build (EN / RU instant).`)
+        }
+        return
+      }
+      case "SetVariable": {
+        const [k, v] = args
+        if (k) this.engine.vm.s.vars[k] = v
+        if (k === "persistent.performance_mode" || k === "persistent.flickering") this._syncBackdrop()
+        this.render()
+        return
+      }
+      case "ToggleVariable": {
+        const [k] = args
+        if (k) this.engine.vm.s.vars[k] = !this.engine.vm.s.vars[k]
+        this.render()
+        return
+      }
+      case "FilePage":
+        this.filePage = args[0] ?? 1
+        this.render()
+        return
+      case "FilePageNext":
+        this.filePage = typeof this.filePage === "number" ? Math.min(kw.max || 9, this.filePage + 1) : 1
+        this.render()
+        return
+      case "FilePagePrevious":
+        this.filePage = typeof this.filePage === "number" ? Math.max(1, this.filePage - 1) : 1
+        this.render()
+        return
+      case "FileAction": {
+        const slot = args[0]
+        const key = `${this.filePage}-${slot}`
+        if (this.fileMode === "save") {
+          const doSave = () => {
+            this.engine.saveSlot(key)
+            this.confirmModal = null
+            this.showToast(this.engine.lang === "ru" ? `Сохранено в слот ${key}` : `Saved slot ${key}`)
+            this.render()
+          }
+          if (this.engine.saveSlots[key]) {
+            this.confirmModal = {
+              message: "Are you sure you want to overwrite your save?",
+              yesAction: doSave,
+              noAction: () => { this.confirmModal = null; this.render() },
+            }
+            this.render()
+          } else {
+            doSave()
+          }
+        } else {
+          if (this.engine.saveSlots[key]) {
+            this.menuStack = []
+            this.confirmModal = null
+            this.engine.inMainMenu = false
+            await this.engine.loadSlot(key)
+            this._syncBackdrop()
+            this.render()
+          }
+        }
+        return
+      }
+      case "FileDelete": {
+        const key = `${this.filePage}-${args[0]}`
+        if (this.engine.saveSlots[key]) {
+          delete this.engine.saveSlots[key]
+          this.engine._persistSaveIndex()
+          this.render()
+        }
+        return
+      }
+      case "OpenURL":
+        if (args[0]) window.open(args[0], "_blank", "noopener")
+        return
+      case "ChoicePick": {
+        const slot = args[0]
+        this.stopAuto()
+        this.stopSkip()
+        this.hoveredChoiceIdx = -1
+        await this.engine.step(slot)
+        this.render()
+        return
+      }
+      case "ScrollViewport": {
+        const [adj, dir] = args
+        if (adj?.scrollEl) {
+          adj.scrollEl.scrollBy({ top: dir === "up" ? -80 : 80, behavior: "smooth" })
+        }
+        return
+      }
+      case "Play":
+      case "Stop":
+      case "PauseAudio":
+      case "Function":
+      case "NullAction":
+      case "Quit":
+        return
+    }
+  }
+
+  _applyVolumes() {
+    const m = this.muted ? 0 : 1
+    this.engine.audio?.setVolume("music", this.volumes.music * m, 0)
+    this.engine.audio?.setVolume("sound", this.volumes.sound * m, 0)
+    this.engine.audio?.setVolume("voice", this.volumes.voice * m, 0)
+  }
+
+  _handleKey(e) {
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return
+    if (e.key === "Escape") {
+      e.preventDefault()
+      if (this.inGameMenu()) this.closeTopScreen()
+      else if (!this.engine.inMainMenu) this.openScreen("preferences")
+      return
+    }
+    if (this.inGameMenu()) return
+    if (e.key === " " || e.key === "Enter") {
+      if (this.engine.current?.type === "say" || this.engine.current?.type === "pause") {
+        e.preventDefault()
+        this.stopAuto()
+        this.stopSkip()
+        this.engine.step()
+      }
+    } else if (e.key === "Backspace") {
+      e.preventDefault()
+      this.engine.rollback()
+    } else if (e.key === "j" || e.key === "J") {
+      e.preventDefault()
+      this.openScreen("history")
+    }
+  }
+
+  // ---------- Styling & Layout Helpers (Virtual 1920x1080 Pixels) ----------
+
+  _applyPlacement(el, st, parentLayout) {
+    if (st.xsize != null) el.style.width = posPx(st.xsize, V_W) + "px"
+    if (st.ysize != null) el.style.height = posPx(st.ysize, V_H) + "px"
+    if (st.xysize && Array.isArray(st.xysize)) {
+      el.style.width = st.xysize[0] + "px"
+      el.style.height = st.xysize[1] + "px"
+    }
+    if (st.xmaximum != null) el.style.maxWidth = posPx(st.xmaximum, V_W) + "px"
+    if (st.xminimum != null) el.style.minWidth = posPx(st.xminimum, V_W) + "px"
+    if (st.min_width != null) el.style.minWidth = posPx(st.min_width, V_W) + "px"
+    if (st.xfill) el.style.width = "100%"
+    if (st.yfill) el.style.height = "100%"
+    if (Array.isArray(st.padding)) {
+      const [l, t, r, b] = st.padding
+      el.style.padding = `${t || 0}px ${r || 0}px ${b || 0}px ${l || 0}px`
+    } else if (typeof st.padding === "number") {
+      el.style.padding = st.padding + "px"
+    }
+    if (st.xpadding != null) { el.style.paddingLeft = st.xpadding + "px"; el.style.paddingRight = st.xpadding + "px" }
+    if (st.ypadding != null) { el.style.paddingTop = st.ypadding + "px"; el.style.paddingBottom = st.ypadding + "px" }
+    if (st.left_padding != null) el.style.paddingLeft = st.left_padding + "px"
+    if (st.right_padding != null) el.style.paddingRight = st.right_padding + "px"
+    if (st.top_padding != null) el.style.paddingTop = st.top_padding + "px"
+    if (st.bottom_padding != null) el.style.paddingBottom = st.bottom_padding + "px"
+    if (st.left_margin != null) el.style.marginLeft = st.left_margin + "px"
+    if (st.right_margin != null) el.style.marginRight = st.right_margin + "px"
+    if (st.top_margin != null) el.style.marginTop = st.top_margin + "px"
+    if (st.bottom_margin != null) el.style.marginBottom = st.bottom_margin + "px"
+
+    const hasPos = st.xpos != null || st.ypos != null || st.xalign != null || st.yalign != null
+    if (parentLayout === "viewport") {
+      // Ren'Py Viewport places its direct child at (0, 0) of the scrollable area, ignoring xpos/ypos.
+      el.style.position = "relative"
+      el.style.width = "100%"
+    } else if (parentLayout === "fixed" || parentLayout === "screen" || parentLayout === "window") {
+      el.style.position = "absolute"
+      const xalign = st.xalign ?? (Array.isArray(st.align) ? st.align[0] : null)
+      const yalign = st.yalign ?? (Array.isArray(st.align) ? st.align[1] : null)
+      const xanchor = st.xanchor ?? xalign ?? 0
+      const yanchor = st.yanchor ?? yalign ?? 0
+      const hasX = st.xpos != null || xalign != null
+      const hasY = st.ypos != null || yalign != null
+
+      let tx = 0
+      let ty = 0
+      if (hasX) {
+        const xp = st.xpos != null ? st.xpos : xalign
+        if (Math.abs(xp) <= 1.0 && xp !== 0) el.style.left = (xp * 100).toFixed(4) + "%"
+        else el.style.left = xp + "px"
+        tx = -(xanchor * 100)
+      } else {
+        el.style.left = "0px"
+      }
+      if (hasY) {
+        const yp = st.ypos != null ? st.ypos : yalign
+        if (Math.abs(yp) <= 1.0 && yp !== 0) el.style.top = (yp * 100).toFixed(4) + "%"
+        else el.style.top = yp + "px"
+        ty = -(yanchor * 100)
+      } else {
+        el.style.top = "0px"
+      }
+      const ox = Number(st.xoffset) || 0
+      const oy = Number(st.yoffset) || 0
+      if (tx !== 0 || ty !== 0 || ox !== 0 || oy !== 0) {
+        el.style.transform = `translate(${tx}%, ${ty}%) translate(${ox}px, ${oy}px)`
+      }
+    } else if (parentLayout === "vbox") {
+      if (st.xalign != null) {
+        el.style.alignSelf = st.xalign <= 0.1 ? "flex-start" : st.xalign >= 0.9 ? "flex-end" : "center"
+      }
+      if (st.xpos != null && Math.abs(st.xpos) > 1) el.style.marginLeft = st.xpos + "px"
+      if (st.ypos != null && Math.abs(st.ypos) > 1) el.style.marginTop = st.ypos + "px"
+      if (st.xoffset || st.yoffset) el.style.transform = `translate(${st.xoffset || 0}px, ${st.yoffset || 0}px)`
+    } else if (parentLayout === "hbox") {
+      if (st.yalign != null) {
+        el.style.alignSelf = st.yalign <= 0.1 ? "flex-start" : st.yalign >= 0.9 ? "flex-end" : "center"
+      }
+      if (hasPos && st.xoffset) el.style.marginLeft = st.xoffset + "px"
+    }
+  }
+
+  _applyTextStyle(el, st) {
+    const fontPath = st.font || this._activeGui().text_font
+    el.style.fontFamily = this._fontFamilyFor(fontPath)
+    const scale = this._fontScaleFor(fontPath)
+    const size = Math.round((Number(st.size) || 36) * scale)
+    el.style.fontSize = size + "px"
+    el.style.lineHeight = "1.28"
+    if (st.color && !isTransparentHex(st.color)) el.style.color = st.color
+    else if (isTransparentHex(st.color)) el.style.color = "transparent"
+    if (st.text_align != null) {
+      el.style.textAlign = st.text_align >= 0.9 ? "right" : st.text_align >= 0.4 ? "center" : "left"
+    }
+    if (st.italic) el.style.fontStyle = "italic"
+    if (st.bold) el.style.fontWeight = "700"
+    if (st.outlines) {
+      const sh = outlinesToTextShadow(st.outlines)
+      if (sh) el.style.textShadow = sh
+    }
+  }
+
+  _applyBackground(el, bg, state = "idle") {
+    if (!bg) return
+    if (typeof bg === "string") {
+      if (bg.startsWith("#")) {
+        el.style.backgroundColor = bg
+      } else {
+        const resolved = this._resolveAutoImage(bg, state)
+        const url = resolved ? this._getImgUrl(resolved) : null
+        if (url) {
+          el.style.backgroundImage = `url("${url}")`
+          el.style.backgroundSize = "100% 100%"
+          el.style.backgroundRepeat = "no-repeat"
+        }
+      }
+    } else if (bg.__solid__) {
+      el.style.backgroundColor = bg.__solid__
+    } else if (bg.__frame__) {
+      const resolved = this._resolveAutoImage(bg.__frame__, state)
+      const url = resolved ? this._getImgUrl(resolved) : null
+      if (url) {
+        el.style.backgroundImage = `url("${url}")`
+        el.style.backgroundSize = "100% 100%"
+        el.style.backgroundRepeat = "no-repeat"
+      }
+    }
+  }
+
+  // ---------- Recursive SLNode DOM Builder ----------
+
+  _renderNodes(nodes, parentEl, scope, ctx) {
+    for (const node of nodes || []) {
+      this._renderNode(node, parentEl, scope, ctx)
+    }
+  }
+
+  _renderNode(node, parentEl, scope, ctx) {
+    if (!node) return
+    switch (node.op) {
+      case "default": {
+        if (!(node.v in scope)) scope[node.v] = this._eval(node.e, scope)
+        return
+      }
+      case "py": {
+        for (const st of node.s || []) {
+          if (st[0] === "set") scope[st[1]] = this._eval(st[2], scope)
+          else if (st[0] === "unpack") {
+            const vals = this._eval(st[2], scope)
+            if (Array.isArray(vals)) {
+              st[1].forEach((v, i) => { scope[v] = vals[i] })
+            }
+          }
+        }
+        return
+      }
+      case "block":
+        this._renderNodes(node.c, parentEl, scope, ctx)
+        return
+      case "if": {
+        for (const [cond, children] of node.b || []) {
+          if (cond === null || truth(this._eval(cond, scope))) {
+            this._renderNodes(children, parentEl, scope, ctx)
+            break
+          }
+        }
+        return
+      }
+      case "for": {
+        const items = this._eval(node.it, scope)
+        if (!Array.isArray(items)) return
+        for (const val of items) {
+          const childScope = Object.create(scope)
+          childScope[node.v] = val
+          this._renderNodes(node.c, parentEl, childScope, ctx)
+        }
+        return
+      }
+      case "use": {
+        const target = this.ui.screens?.[node.t]
+        if (!target) return
+        const useScope = Object.create(scope)
+        // Bind formal params + defaults
+        const posVals = []
+        const kwVals = {}
+        for (const [k, expr] of node.a || []) {
+          if (k === null) posVals.push(this._eval(expr, scope))
+          else kwVals[k] = this._eval(expr, scope)
+        }
+        ;(target.params || []).forEach(([pname, defExpr], idx) => {
+          if (pname in kwVals) useScope[pname] = kwVals[pname]
+          else if (idx < posVals.length) useScope[pname] = posVals[idx]
+          else useScope[pname] = defExpr ? this._eval(defExpr, scope) : null
+        })
+        const subCtx = Object.assign({}, ctx, {
+          screenName: node.t,
+          stylePrefix: target.kw?.style_prefix ? this._eval(target.kw.style_prefix, useScope) : ctx.stylePrefix,
+          transclude: node.c || [],
+          transcludeScope: scope,
+        })
+        this._renderNodes(target.c, parentEl, useScope, subCtx)
+        return
+      }
+      case "transclude":
+        if (ctx.transclude) {
+          this._renderNodes(ctx.transclude, parentEl, ctx.transcludeScope || scope, ctx)
+        }
+        return
+      case "disp":
+        this._renderDisp(node, parentEl, scope, ctx)
+        return
+    }
+  }
+
+  _interpolate(raw, scope) {
+    const s = String(raw ?? "")
+    if (!s.includes("[")) return s
+    return s.replace(/\[([a-zA-Z_][a-zA-Z0-9_.]*)(?:![a-z]+)?\]/g, (full, key) => {
+      const val = this._readVar(key, scope)
+      return val !== null && val !== undefined ? String(val) : full
+    })
+  }
+
+  _evalKw(kwObj, scope) {
+    const out = {}
+    for (const [k, v] of Object.entries(kwObj || {})) {
+      out[k] = this._eval(v, scope)
+    }
+    return out
+  }
+
+  _renderDisp(node, parentEl, scope, ctx) {
+    const kind = node.k
+    const kw = this._evalKw(node.kw, scope)
+    const pos = (node.p || []).map((e) => this._eval(e, scope))
+    const stylePrefix = kw.style_prefix ?? ctx.stylePrefix
+    const baseStyleName = kw.style || node.s || kind
+
+    if (kind === "key" || kind === "on" || kind === "timer") {
+      // Keys/events handled declaratively by engine/ScreenUI
+      return
+    }
+
+    if (kind === "null") {
+      const div = document.createElement("div")
+      if (kw.width) div.style.width = kw.width + "px"
+      if (kw.height) div.style.height = kw.height + "px"
+      parentEl.appendChild(div)
+      return
+    }
+
+    if (kind === "add") {
+      const src = pos[0]
+      if (!src || typeof src === "object") {
+        if (src?.__screenshot__) {
+          const img = document.createElement("img")
+          img.src = src.__screenshot__
+          img.style.width = "384px"
+          img.style.height = "216px"
+          img.style.objectFit = "cover"
+          img.style.display = "block"
+          img.style.borderRadius = "2px"
+          this._applyPlacement(img, kw, ctx.layout)
+          parentEl.appendChild(img)
+        } else if (src && Object.prototype.hasOwnProperty.call(src, "__screenshot__")) {
+          const ph = document.createElement("div")
+          ph.style.width = "384px"
+          ph.style.height = "216px"
+          ph.style.background = "rgba(0,0,0,0.45)"
+          ph.style.border = "1px solid rgba(255,255,255,0.12)"
+          this._applyPlacement(ph, kw, ctx.layout)
+          parentEl.appendChild(ph)
+        }
+        return
+      }
+      // Skip items already rendered on the WebGL2 backdrop with real shader!
+      if (ctx.screenName === "main_menu" && (src === "menu static" || src === "logo_menu_pristine")) return
+      if (ctx.screenName === "language_select_menu" && String(src).includes("farback quiet")) return
+
+      const url = this._getImgUrl(src)
+      if (!url) return
+      const img = document.createElement("img")
+      img.src = url
+      img.draggable = false
+      img.style.pointerEvents = "none"
+      img.style.display = "block"
+      const dims = this.imgDims.get(String(src).toLowerCase())
+      if (dims && !kw.xsize && !kw.xysize) {
+        img.style.width = dims[0] + "px"
+        img.style.height = dims[1] + "px"
+      }
+      this._applyPlacement(img, kw, ctx.layout)
+      parentEl.appendChild(img)
+      return
+    }
+
+    if (kind === "vbox" || kind === "hbox" || kind === "fixed" || kind === "window" || kind === "grid") {
+      const el = document.createElement("div")
+      el.style.boxSizing = "border-box"
+      const st = this._resolveStyle(baseStyleName, kw.style ? null : stylePrefix, kw)
+      if (kw.id) el.dataset.renpyId = kw.id
+
+      const isFrame = kind === "window" && (node.s === "frame" || String(baseStyleName).endsWith("_frame"))
+      const isShrinkWindow = kind === "window" && !isFrame && st.xsize == null && !st.xfill && baseStyleName !== "window"
+      if (kind === "vbox") {
+        el.style.display = "flex"
+        el.style.flexDirection = "column"
+        if (st.spacing != null) el.style.gap = st.spacing + "px"
+        if (ctx.layout === "frame") { el.style.width = "100%"; el.style.height = "100%" }
+      } else if (kind === "hbox") {
+        el.style.display = "flex"
+        el.style.flexDirection = "row"
+        el.style.gap = (st.spacing != null ? st.spacing : ctx.screenName === "preferences" ? 36 : 0) + "px"
+        if (ctx.layout === "frame") { el.style.width = "100%"; el.style.height = "100%" }
+      } else if (kind === "grid") {
+        el.style.display = "grid"
+        const cols = Number(pos[0]) || 1
+        el.style.gridTemplateColumns = `repeat(${cols}, auto)`
+        if (st.spacing != null) el.style.gap = st.spacing + "px"
+      } else if (isShrinkWindow) {
+        el.style.display = "flex"
+        el.style.alignItems = "center"
+        el.style.justifyContent = "center"
+        el.style.whiteSpace = "nowrap"
+      } else if (isFrame) {
+        // Ren'Py Frame is a single-child container that fills/wraps its child cleanly
+        el.style.position = "relative"
+        el.style.display = "flex"
+        el.style.flexDirection = "column"
+        if (baseStyleName === "game_menu_outer_frame") {
+          el.style.width = V_W + "px"
+          el.style.height = V_H + "px"
+          el.style.pointerEvents = "auto"
+        } else if (baseStyleName === "game_menu_content_frame") {
+          el.style.flex = "1 1 auto"
+          el.style.height = "100%"
+          el.style.minWidth = "0"
+        } else if (baseStyleName === "game_menu_navigation_frame") {
+          el.style.flex = `0 0 ${st.xsize || 420}px`
+          el.style.height = "100%"
+        }
+      } else {
+        el.style.position = "relative"
+        if (kind === "fixed" && ctx.layout === "frame") {
+          el.style.width = "100%"
+          el.style.height = "100%"
+        }
+      }
+
+      this._applyBackground(el, st.background)
+      this._applyPlacement(el, st, ctx.layout)
+      if (ctx.screenName === "say" && kw.id === "window") {
+        el.style.pointerEvents = "none"
+      }
+      const nextLayout =
+        isShrinkWindow ? "hbox"
+        : isFrame ? "frame"
+        : kind === "grid" ? "grid"
+        : kind === "vbox" ? "vbox"
+        : kind === "hbox" ? "hbox"
+        : "fixed"
+      this._renderNodes(node.c, el, scope, Object.assign({}, ctx, { stylePrefix, layout: nextLayout }))
+      parentEl.appendChild(el)
+      return
+    }
+
+    if (kind === "viewport" || kind === "vpgrid") {
+      const st = this._resolveStyle(baseStyleName, stylePrefix, kw)
+      const wrap = document.createElement("div")
+      wrap.style.boxSizing = "border-box"
+      wrap.style.pointerEvents = "auto"
+      wrap.style.display = "flex"
+      wrap.style.flexDirection = "row"
+      wrap.style.alignItems = "stretch"
+      this._applyPlacement(wrap, st, ctx.layout)
+      if (!st.ysize && ctx.layout !== "fixed") wrap.style.height = "100%"
+      if (!st.xsize && ctx.layout !== "fixed") wrap.style.width = "100%"
+
+      const scrollEl = document.createElement("div")
+      scrollEl.className = "bs-vp-scroll"
+      scrollEl.style.flex = "1 1 auto"
+      scrollEl.style.overflowY = "auto"
+      scrollEl.style.overflowX = "hidden"
+      scrollEl.style.scrollbarWidth = "none"
+      scrollEl.style.position = "relative"
+      if (kind === "vpgrid") {
+        scrollEl.style.display = "flex"
+        scrollEl.style.flexDirection = "column"
+        scrollEl.style.gap = "14px"
+      }
+      if (kw.yadjustment && typeof kw.yadjustment === "object") kw.yadjustment.scrollEl = scrollEl
+
+      this._renderNodes(node.c, scrollEl, scope, Object.assign({}, ctx, { stylePrefix, layout: "viewport" }))
+      wrap.appendChild(scrollEl)
+
+      // Authentic Ren'Py custom vscrollbar (e.g. STP's hand-drawn sword thumb!)
+      if (kw.scrollbars === "vertical") {
+        const vsStyle = this._resolveStyle("vscrollbar", stylePrefix)
+        const trackW = Number(vsStyle.xsize) || 30
+        const track = document.createElement("div")
+        track.style.position = "relative"
+        track.style.flex = `0 0 ${trackW}px`
+        track.style.width = trackW + "px"
+        track.style.height = "100%"
+        track.style.marginLeft = "6px"
+        track.style.pointerEvents = "auto"
+        const barPath = vsStyle.base_bar?.__frame__ || (typeof vsStyle.base_bar === "string" ? vsStyle.base_bar : null)
+        const barResolved = barPath ? this._resolveAutoImage(barPath, "idle") : null
+        const barUrl = barResolved ? this._getImgUrl(barResolved) : null
+        if (barUrl) {
+          track.style.backgroundImage = `url("${barUrl}")`
+          track.style.backgroundSize = "100% 100%"
+          track.style.backgroundRepeat = "no-repeat"
+        }
+
+        const thumb = document.createElement("div")
+        thumb.style.position = "absolute"
+        thumb.style.left = "0"
+        thumb.style.width = trackW + "px"
+        thumb.style.height = "80px"
+        thumb.style.cursor = "grab"
+        const thumbPath = typeof vsStyle.thumb === "string" ? vsStyle.thumb : vsStyle.thumb?.__frame__
+        const thumbResolved = thumbPath ? this._resolveAutoImage(thumbPath, "idle") : null
+        const thumbUrl = thumbResolved ? this._getImgUrl(thumbResolved) : null
+        if (thumbUrl) {
+          thumb.style.backgroundImage = `url("${thumbUrl}")`
+          thumb.style.backgroundSize = "contain"
+          thumb.style.backgroundPosition = "center"
+          thumb.style.backgroundRepeat = "no-repeat"
+        } else {
+          thumb.style.background = "rgba(255,255,255,0.6)"
+          thumb.style.borderRadius = "4px"
+        }
+        track.appendChild(thumb)
+
+        const syncThumb = () => {
+          const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight)
+          if (maxScroll <= 2) {
+            track.style.opacity = "0.25"
+            thumb.style.top = "0px"
+            return
+          }
+          track.style.opacity = "1"
+          const frac = scrollEl.scrollTop / maxScroll
+          const maxTop = Math.max(0, track.clientHeight - 80)
+          thumb.style.top = Math.round(frac * maxTop) + "px"
+        }
+        scrollEl.addEventListener("scroll", syncThumb, { passive: true })
+        // Drag thumb
+        thumb.addEventListener("pointerdown", (ev) => {
+          ev.preventDefault()
+          const startY = ev.clientY
+          const startScroll = scrollEl.scrollTop
+          const maxScroll = Math.max(1, scrollEl.scrollHeight - scrollEl.clientHeight)
+          const maxTop = Math.max(1, track.clientHeight - 80)
+          const scale = this.root.getBoundingClientRect().height / V_H
+          const onMove = (me) => {
+            const dy = (me.clientY - startY) / Math.max(0.1, scale)
+            scrollEl.scrollTop = Math.max(0, Math.min(maxScroll, startScroll + (dy / maxTop) * maxScroll))
+          }
+          const onUp = () => {
+            window.removeEventListener("pointermove", onMove)
+            window.removeEventListener("pointerup", onUp)
+          }
+          window.addEventListener("pointermove", onMove)
+          window.addEventListener("pointerup", onUp)
+        })
+        requestAnimationFrame(() => {
+          if (kw.yinitial === 1 || kw.yinitial === 1.0) scrollEl.scrollTop = scrollEl.scrollHeight
+          syncThumb()
+        })
+        wrap.appendChild(track)
+      }
+      parentEl.appendChild(wrap)
+      return
+    }
+
+    if (kind === "label") {
+      const raw = pos[0]
+      if (raw === null || raw === undefined || raw === "") return
+      // In Ren'Py, `_label` is a box (`label` style, e.g. game_menu_label xpos=75 ysize=180)
+      // containing a Text (`label_text` style, e.g. game_menu_label_text size=75 yalign=0.5).
+      const box = document.createElement("div")
+      box.style.boxSizing = "border-box"
+      box.style.display = "flex"
+      const boxSt = this._resolveStyle(kw.style || "label", kw.style ? null : stylePrefix, kw)
+      const txtStyleName = kw.text_style || (kw.style ? `${kw.style}_text` : "label_text")
+      const txtSt = this._resolveStyle(txtStyleName, kw.text_style || kw.style ? null : stylePrefix)
+      box.style.alignItems = txtSt.yalign >= 0.8 ? "flex-end" : txtSt.yalign >= 0.4 ? "center" : "flex-start"
+      box.style.justifyContent = txtSt.text_align >= 0.9 ? "flex-end" : txtSt.text_align >= 0.4 ? "center" : "flex-start"
+      this._applyPlacement(box, boxSt, ctx.layout)
+      const inner = document.createElement("div")
+      inner.style.whiteSpace = "pre-wrap"
+      this._applyTextStyle(inner, txtSt)
+      const textVal = kw.substitute === false ? String(raw) : this._interpolate(raw, scope)
+      renderRichText(inner, textVal, { resolveFont: (f) => this._fontFamilyFor(f) })
+      box.appendChild(inner)
+      parentEl.appendChild(box)
+      return
+    }
+
+    if (kind === "text") {
+      const raw = pos[0]
+      if (raw === null || raw === undefined || raw === "") return
+      const el = document.createElement("div")
+      el.style.boxSizing = "border-box"
+      el.style.wordBreak = "break-word"
+      let styleName = "text"
+      if (kw.style) styleName = kw.style
+      else if (ctx.screenName === "say" && kw.id === "who") styleName = "say_label"
+      else if (ctx.screenName === "say" && kw.id === "what") styleName = "say_dialogue"
+      else if (stylePrefix) styleName = `${stylePrefix}_text`
+
+      // Apply Character-specific what_style / who_style / outlines / colors on `screen say`!
+      const extra = Object.assign({}, kw)
+      if (ctx.screenName === "say" && ctx.sayState) {
+        const ss = ctx.sayState
+        if (kw.id === "what") {
+          if (ss.whatStyle) styleName = ss.whatStyle
+          if (ss.whatColor) extra.color = ss.whatColor
+          if (ss.whatOutlines) extra.outlines = ss.whatOutlines
+          else if (ss.outline) extra.outlines = [[2, ss.outline]]
+          if (ss.whatTextAlign != null) extra.text_align = ss.whatTextAlign
+        } else if (kw.id === "who") {
+          if (ss.whoStyle) styleName = ss.whoStyle
+          if (ss.color) extra.color = ss.color
+          if (ss.whoOutlines) extra.outlines = ss.whoOutlines
+          else extra.outlines = [[3, "#000000"]]
+        }
+      }
+      const st = this._resolveStyle(styleName, kw.style || ctx.sayState?.whatStyle ? null : stylePrefix, extra)
+      el.style.whiteSpace = st.xsize == null && st.xmaximum == null && !String(raw).includes("\n") && ctx.layout === "screen" ? "nowrap" : "pre-wrap"
+      this._applyTextStyle(el, st)
+      this._applyPlacement(el, st, ctx.layout)
+      const textVal = kw.substitute === false ? String(raw) : this._interpolate(raw, scope)
+      renderRichText(el, textVal, { resolveFont: (f) => this._fontFamilyFor(f) })
+      parentEl.appendChild(el)
+      return
+    }
+
+    if (kind === "textbutton") {
+      const raw = pos[0]
+      const btn = document.createElement("button")
+      btn.type = "button"
+      btn.style.boxSizing = "border-box"
+      btn.style.background = "transparent"
+      btn.style.border = "0"
+      btn.style.cursor = "pointer"
+      btn.style.pointerEvents = "auto"
+      btn.style.textAlign = "left"
+      btn.style.padding = "0"
+      btn.style.transition = "color 0.08s ease, opacity 0.1s ease"
+
+      const btnStyleName = kw.style || "button"
+      const btnSt = this._resolveStyle(btnStyleName, kw.style ? null : stylePrefix, kw)
+      const txtStyleName = kw.text_style || (kw.style ? `${kw.style}_text` : "button_text")
+      const txtExtra = {}
+      if (kw.text_size != null) txtExtra.size = kw.text_size
+      if (kw.text_color != null) txtExtra.color = kw.text_color
+      const txtSt = this._resolveStyle(txtStyleName, kw.text_style || kw.style ? null : stylePrefix, txtExtra)
+
+      this._applyPlacement(btn, btnSt, ctx.layout)
+      if (ctx.layout === "vbox" || ctx.layout === "viewport") btn.style.maxWidth = "100%"
+      this._applyTextStyle(btn, txtSt)
+      if (txtSt.xalign != null) {
+        btn.style.textAlign = txtSt.xalign >= 0.9 ? "right" : txtSt.xalign >= 0.4 ? "center" : "left"
+      }
+
+      const selected = this._isActionSelected(kw.action)
+      const idleColor = selected
+        ? txtSt.selected_color || txtSt.selected_idle_color || txtSt.hover_color || "#ffffff"
+        : txtSt.idle_color || txtSt.color || "#ffffff"
+      const hoverColor = selected
+        ? txtSt.selected_hover_color || txtSt.hover_color || "#a84232"
+        : txtSt.hover_color || "#a84232"
+      btn.style.color = idleColor
+
+      const labelStr = kw.substitute === false ? String(raw ?? "") : this._interpolate(raw, scope)
+      // Visual check/radio marker for preferences
+      if (stylePrefix === "radio" || stylePrefix === "check") {
+        btn.style.paddingLeft = "28px"
+        btn.style.position = "relative"
+        const dot = document.createElement("span")
+        dot.textContent = selected ? (stylePrefix === "radio" ? "●" : "✓") : (stylePrefix === "radio" ? "○" : "☐")
+        dot.style.position = "absolute"
+        dot.style.left = "0"
+        dot.style.color = selected ? hoverColor : idleColor
+        btn.appendChild(dot)
+        const sp = document.createElement("span")
+        renderRichText(sp, labelStr, { resolveFont: (f) => this._fontFamilyFor(f) })
+        btn.appendChild(sp)
+      } else {
+        renderRichText(btn, labelStr, { resolveFont: (f) => this._fontFamilyFor(f) })
+      }
+
+      btn.addEventListener("pointerenter", () => {
+        btn.style.color = hoverColor
+      })
+      btn.addEventListener("pointerleave", () => {
+        btn.style.color = idleColor
+      })
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation()
+        this._runAction(kw.action)
+      })
+      parentEl.appendChild(btn)
+      return
+    }
+
+    if (kind === "imagebutton") {
+      const btn = document.createElement("button")
+      btn.type = "button"
+      btn.style.background = "transparent"
+      btn.style.border = "0"
+      btn.style.padding = "0"
+      btn.style.cursor = "pointer"
+      btn.style.pointerEvents = "auto"
+      btn.style.lineHeight = "0"
+      const selected = this._isActionSelected(kw.action)
+      const idlePath = kw.auto ? this._resolveAutoImage(kw.auto, selected ? "selected_idle" : "idle") : kw.idle
+      const hoverPath = kw.auto ? this._resolveAutoImage(kw.auto, selected ? "selected_hover" : "hover") : kw.hover || idlePath
+      const img = document.createElement("img")
+      img.draggable = false
+      img.style.display = "block"
+      const idleUrl = idlePath ? this._getImgUrl(idlePath) : null
+      const hoverUrl = hoverPath ? this._getImgUrl(hoverPath) : null
+      if (idleUrl) img.src = idleUrl
+      const dims = idlePath ? this.imgDims.get(idlePath.toLowerCase()) : null
+      if (dims) {
+        img.style.width = dims[0] + "px"
+        img.style.height = dims[1] + "px"
+      } else {
+        img.style.width = "50px"
+        img.style.height = "50px"
+      }
+      btn.addEventListener("pointerenter", () => {
+        const u = hoverPath ? this._getImgUrl(hoverPath) : hoverUrl
+        if (u) img.src = u
+      })
+      btn.addEventListener("pointerleave", () => {
+        const u = idlePath ? this._getImgUrl(idlePath) : idleUrl
+        if (u) img.src = u
+      })
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation()
+        this._runAction(kw.action)
+      })
+      this._applyPlacement(btn, kw, ctx.layout)
+      btn.appendChild(img)
+      parentEl.appendChild(btn)
+      return
+    }
+
+    if (kind === "button") {
+      const btn = document.createElement("div")
+      btn.role = "button"
+      btn.tabIndex = 0
+      btn.style.boxSizing = "border-box"
+      btn.style.cursor = "pointer"
+      btn.style.pointerEvents = "auto"
+      const st = this._resolveStyle(kw.style || "button", kw.style ? null : stylePrefix, kw)
+      this._applyPlacement(btn, st, ctx.layout)
+      this._applyBackground(btn, st.background, "idle")
+      btn.addEventListener("pointerenter", () => this._applyBackground(btn, st.background, "hover"))
+      btn.addEventListener("pointerleave", () => this._applyBackground(btn, st.background, "idle"))
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation()
+        this._runAction(kw.action)
+      })
+      this._renderNodes(node.c, btn, scope, Object.assign({}, ctx, { stylePrefix, layout: "vbox" }))
+      parentEl.appendChild(btn)
+      return
+    }
+
+    if (kind === "bar") {
+      const valAct = kw.value
+      const input = document.createElement("input")
+      input.type = "range"
+      input.min = "0"
+      input.max = "100"
+      input.style.pointerEvents = "auto"
+      input.style.width = "320px"
+      input.style.accentColor = "#a84232"
+      input.style.cursor = "pointer"
+      const prefKey = valAct?.__action__ === "Preference" ? valAct.args?.[0] : null
+      if (prefKey === "music volume") input.value = String(Math.round(this.volumes.music * 100))
+      else if (prefKey === "sound volume") input.value = String(Math.round(this.volumes.sound * 100))
+      else if (prefKey === "voice volume") input.value = String(Math.round(this.volumes.voice * 100))
+      else if (prefKey === "auto-forward time") input.value = String(Math.round((this.autoForwardTime / 30) * 100))
+      else input.value = "75"
+      input.addEventListener("input", () => {
+        const f = Number(input.value) / 100
+        if (prefKey === "music volume") { this.volumes.music = f; this._applyVolumes() }
+        else if (prefKey === "sound volume") { this.volumes.sound = f; this._applyVolumes() }
+        else if (prefKey === "voice volume") { this.volumes.voice = f; this._applyVolumes() }
+        else if (prefKey === "auto-forward time") { this.autoForwardTime = Math.max(2, Math.round(f * 30)) }
+      })
+      parentEl.appendChild(input)
+      return
+    }
+
+    if (kind === "input") {
+      const val = kw.value
+      const div = document.createElement("div")
+      const st = this._resolveStyle(kw.style || "input", stylePrefix, kw)
+      this._applyTextStyle(div, st)
+      if (val?.__pageName__) {
+        div.textContent = val.pattern.replace("{}", String(this.filePage))
+      }
+      parentEl.appendChild(div)
+      return
+    }
+  }
+
+  _mountScreen(screenName, extraScope = {}, extraCtx = {}) {
+    const sc = this.ui.screens?.[screenName]
+    if (!sc) return
+    const layer = document.createElement("div")
+    layer.dataset.screen = screenName
+    layer.style.position = "absolute"
+    layer.style.inset = "0"
+    layer.style.width = V_W + "px"
+    layer.style.height = V_H + "px"
+    layer.style.pointerEvents = sc.modal?.[1] ? "auto" : "none"
+    const scope = Object.assign({}, extraScope)
+    for (const [pname, defExpr] of sc.params || []) {
+      if (!(pname in scope)) scope[pname] = defExpr ? this._eval(defExpr, scope) : null
+    }
+    const stylePrefix = sc.kw?.style_prefix ? this._eval(sc.kw.style_prefix, scope) : null
+    const ctx = Object.assign({ screenName, stylePrefix, layout: "screen" }, extraCtx)
+    this._renderNodes(sc.c, layer, scope, ctx)
+    this.root.appendChild(layer)
+  }
+
+  // ---------- Main Render Pass ----------
+
+  render() {
+    this.root.textContent = ""
+    const topMenu = this.menuStack[this.menuStack.length - 1] || null
+
+    if (topMenu) {
+      this._mountScreen(topMenu)
+    } else if (!this.engine.inMainMenu) {
+      const cur = this.engine.current
+      const sayToDraw = cur?.type === "say" ? cur : cur?.type === "menu" ? this.engine.lastSay : null
+
+      // 1. Always render `screen say` during dialogue AND underneath `screen choice` (exact Ren'Py semantics!)
+      if (sayToDraw) {
+        const who = sayToDraw.hideWho || !sayToDraw.who ? null : this.engine.localizeWho(sayToDraw.who)
+        const what = (sayToDraw.parts || [{ pc: sayToDraw.pc, rawWhat: sayToDraw.rawWhat }])
+          .map((p) => this.engine.localizeSayRaw(p.pc, p.rawWhat))
+          .join(" ")
+        this._mountScreen("say", { who, what }, { sayState: sayToDraw })
+      }
+
+      // 2. Render `screen choice` on top of `screen say` when at a menu!
+      if (cur?.type === "menu") {
+        const items = cur.items.map((it) => ({
+          caption: this.engine.localizeStr(cur.chunk, it.raw),
+          action: { __action__: "ChoicePick", args: [it.slot] },
+        }))
+        this._mountScreen("choice", { items, hovered_choice: this.hoveredChoiceIdx })
+      }
+
+      // 3. Overlay title text (`show text "..."`) when active
+      if (this.engine.overlayText) {
+        const ov = document.createElement("div")
+        ov.style.position = "absolute"
+        ov.style.left = "50%"
+        ov.style.top = "50%"
+        ov.style.transform = "translate(-50%, -50%)"
+        ov.style.width = "1500px"
+        ov.style.textAlign = "center"
+        ov.style.pointerEvents = "none"
+        const st = this._resolveStyle("say_dialogue", null, { size: 48, outlines: [[3, "#000000"]] })
+        this._applyTextStyle(ov, st)
+        renderRichText(ov, this.engine.localizeStr(this.engine.activeChunkId, this.engine.overlayText), {
+          resolveFont: (f) => this._fontFamilyFor(f),
+        })
+        this.root.appendChild(ov)
+      }
+
+      // 4. Render native `screen quick_menu` (top-left hand-drawn icon buttons!)
+      this._mountScreen("quick_menu")
+    }
+
+    // 5. Render native `screen confirm` modal when open
+    if (this.confirmModal) {
+      this._mountScreen("confirm", {
+        message: this.confirmModal.message,
+        yes_action: this.confirmModal.yesAction,
+        no_action: this.confirmModal.noAction,
+      })
+    }
+
+    // 6. Lightweight transient toast (e.g. Saved slot / Controls hint)
+    if (this.toastMsg) {
+      const t = document.createElement("div")
+      t.textContent = this.toastMsg
+      t.style.position = "absolute"
+      t.style.left = "50%"
+      t.style.bottom = "36px"
+      t.style.transform = "translateX(-50%)"
+      t.style.padding = "10px 24px"
+      t.style.background = "rgba(12, 10, 10, 0.88)"
+      t.style.border = "1px solid rgba(255, 255, 255, 0.22)"
+      t.style.color = "#f2ece1"
+      t.style.fontFamily = this._fontFamilyFor(this._activeGui().interface_text_font)
+      t.style.fontSize = "28px"
+      t.style.pointerEvents = "none"
+      this.root.appendChild(t)
+    }
+
+    if (this.autoMode && !this.inGameMenu() && this.engine.current?.type === "say") {
+      this._scheduleAuto()
+    }
+    if (this.skipMode && !this.inGameMenu() && (this.engine.current?.type === "say" || this.engine.current?.type === "pause")) {
+      this._scheduleSkip()
+    }
+  }
+}

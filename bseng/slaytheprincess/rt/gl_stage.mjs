@@ -1,10 +1,11 @@
-// WebGL2 GPU compositor for bs_engine (zero WASM, bounded VRAM LRU, FBO transitions,
-// authentic 4 Hz pencil-boil shader, MouseParallax, and native <video> movie textures).
+// WebGL2 GPU compositor for bs_engine (v3: compiles real Ren'Py `renpy.register_shader`
+// GLSL shaders directly into WebGL2, exact Ren'Py default placement + Position/Transform math,
+// exact logical pixel scaling for mobile-art, MouseParallax, bounded VRAM LRU, FBO transitions).
 
 const VS = `#version 300 es
 precision highp float;
 in vec2 a_pos;
-out vec2 v_uv;
+out vec2 v_tex_coord;
 uniform vec4 u_rect;
 uniform vec2 u_res;
 uniform float u_rot;
@@ -20,41 +21,88 @@ void main() {
   vec2 uv = a_pos;
   if (u_flip.x < 0.0) uv.x = 1.0 - uv.x;
   if (u_flip.y < 0.0) uv.y = 1.0 - uv.y;
-  v_uv = uv;
+  v_tex_coord = uv;
 }`
 
-const FS = `#version 300 es
+const FS_BASE = `#version 300 es
 precision highp float;
-in vec2 v_uv;
-out vec4 fragColor;
-uniform sampler2D u_tex;
+in vec2 v_tex_coord;
+out vec4 outColor;
+uniform sampler2D tex0;
 uniform int u_solid;
 uniform vec4 u_color;
 uniform float u_alpha;
-uniform float u_boil;    // >0 enables 4 Hz stepped organic hand-drawn boil (STP distortion_perlin)
-uniform float u_time;
 void main() {
   if (u_solid == 1) {
-    fragColor = vec4(u_color.rgb * (u_color.a * u_alpha), u_color.a * u_alpha);
+    outColor = vec4(u_color.rgb * (u_color.a * u_alpha), u_color.a * u_alpha);
     return;
   }
-  vec2 uv = v_uv;
-  if (u_boil > 0.0) {
-    float stepT = floor(u_time * 4.0);
-    float dx = sin(uv.y * 26.0 + stepT * 1.9) * 0.0011 * u_boil;
-    float dy = cos(uv.x * 22.0 + stepT * 2.7) * 0.0011 * u_boil;
-    uv = clamp(uv + vec2(dx, dy), 0.001, 0.999);
-  }
-  vec4 c = texture(u_tex, uv);
-  fragColor = c * u_alpha;
+  outColor = texture(tex0, v_tex_coord) * u_alpha;
 }`
 
-function compile(gl, type, src) {
+function compileShader(gl, type, src) {
   const s = gl.createShader(type)
   gl.shaderSource(s, src)
   gl.compileShader(s)
-  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s))
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(s)
+    gl.deleteShader(s)
+    throw new Error(log || "Shader compile failed")
+  }
   return s
+}
+
+function linkProgram(gl, vsSrc, fsSrc) {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc)
+  let fs
+  try {
+    fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc)
+  } catch (e) {
+    gl.deleteShader(vs)
+    throw e
+  }
+  const prog = gl.createProgram()
+  gl.attachShader(prog, vs)
+  gl.attachShader(prog, fs)
+  gl.linkProgram(prog)
+  gl.deleteShader(vs)
+  gl.deleteShader(fs)
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const log = gl.getProgramInfoLog(prog)
+    gl.deleteProgram(prog)
+    throw new Error(log || "Program link failed")
+  }
+  return prog
+}
+
+function buildCustomFragSource(spec) {
+  const decls = []
+  const seen = new Set(["u_alpha"])
+  for (const [gltype, name] of spec.variables?.uniforms || []) {
+    if (seen.has(name)) continue
+    seen.add(name)
+    decls.push(`uniform ${gltype} ${name};`)
+  }
+  if (!seen.has("tex0")) decls.push("uniform sampler2D tex0;")
+  decls.push("uniform float u_alpha;")
+
+  const hooks = Object.entries(spec.fragment || {})
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([, body]) => body)
+    .filter(Boolean)
+    .join("\n")
+
+  return `#version 300 es
+precision highp float;
+in vec2 v_tex_coord;
+out vec4 outColor;
+${decls.join("\n")}
+${spec.fragment_functions || ""}
+void main() {
+  outColor = texture(tex0, v_tex_coord);
+  ${hooks}
+  outColor *= u_alpha;
+}`
 }
 
 function parseHexColor(c) {
@@ -70,10 +118,21 @@ function parseHexColor(c) {
   return [0, 0, 0, 1]
 }
 
+function posPx(val, total) {
+  if (val === 0) return 0
+  return Math.abs(val) <= 1.0 ? val * total : val
+}
+
+function anchorPx(val, size) {
+  if (val === 0) return 0
+  return Math.abs(val) <= 1.0 ? val * size : val
+}
+
 export class GLStage {
-  constructor(canvas, { fetchAsset, maxVramMB } = {}) {
+  constructor(canvas, { fetchAsset, maxVramMB, packScale } = {}) {
     this.canvas = canvas
     this.fetchAsset = fetchAsset // (coord) => Promise<Blob>
+    this.packScale = packScale || (() => 1)
     this.W = 1920
     this.H = 1080
     const touch = typeof navigator !== "undefined" && navigator.maxTouchPoints > 0
@@ -88,31 +147,26 @@ export class GLStage {
     if (!gl) throw new Error("WebGL2 unavailable")
     this.gl = gl
 
-    const prog = gl.createProgram()
-    gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, VS))
-    gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, FS))
-    gl.linkProgram(prog)
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog))
-    this.prog = prog
-    this.u = {
-      rect: gl.getUniformLocation(prog, "u_rect"),
-      res: gl.getUniformLocation(prog, "u_res"),
-      rot: gl.getUniformLocation(prog, "u_rot"),
-      flip: gl.getUniformLocation(prog, "u_flip"),
-      tex: gl.getUniformLocation(prog, "u_tex"),
-      solid: gl.getUniformLocation(prog, "u_solid"),
-      color: gl.getUniformLocation(prog, "u_color"),
-      alpha: gl.getUniformLocation(prog, "u_alpha"),
-      boil: gl.getUniformLocation(prog, "u_boil"),
-      time: gl.getUniformLocation(prog, "u_time"),
+    this.baseProg = linkProgram(gl, VS, FS_BASE)
+    this.baseU = {
+      rect: gl.getUniformLocation(this.baseProg, "u_rect"),
+      res: gl.getUniformLocation(this.baseProg, "u_res"),
+      rot: gl.getUniformLocation(this.baseProg, "u_rot"),
+      flip: gl.getUniformLocation(this.baseProg, "u_flip"),
+      tex: gl.getUniformLocation(this.baseProg, "tex0"),
+      solid: gl.getUniformLocation(this.baseProg, "u_solid"),
+      color: gl.getUniformLocation(this.baseProg, "u_color"),
+      alpha: gl.getUniformLocation(this.baseProg, "u_alpha"),
     }
+
+    this.customShaders = new Map() // shaderName -> { prog, u: { rect,res,rot,flip,tex,alpha,time,viewport }, customUniforms: Map<name,[gltype,loc]> }
 
     const vao = gl.createVertexArray()
     gl.bindVertexArray(vao)
     const vbo = gl.createBuffer()
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo)
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW)
-    const loc = gl.getAttribLocation(prog, "a_pos")
+    const loc = gl.getAttribLocation(this.baseProg, "a_pos")
     gl.enableVertexAttribArray(loc)
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
     this.vao = vao
@@ -120,13 +174,45 @@ export class GLStage {
     this.curFbo = this._makeFbo(this.W, this.H)
     this.prevFbo = this._makeFbo(this.W, this.H)
 
-    this.texCache = new Map() // key -> { tex, w, h, bytes, used, loading, failed }
+    this.texCache = new Map() // key -> { tex, w, h, scale, bytes, used, loading, failed }
     this.movies = new Map() // key -> { video, blobUrl, tex, w, h, bytes, used, lastT }
     this.vramBytes = this.W * this.H * 4 * 2
-    this.stats = { imagesLoaded: 0, imagesFailed: 0, moviesLoaded: 0, evictions: 0, draws: 0 }
+    this.stats = { imagesLoaded: 0, imagesFailed: 0, moviesLoaded: 0, evictions: 0, draws: 0, shadersCompiled: 0 }
     this.transition = null
     this.mouseX = 0 // -0.5..+0.5 for MouseParallax
     this.mouseY = 0
+  }
+
+  registerShaders(shadersDict) {
+    if (!shadersDict || typeof shadersDict !== "object") return
+    const gl = this.gl
+    for (const [name, spec] of Object.entries(shadersDict)) {
+      if (this.customShaders.has(name) || !spec?.fragment) continue
+      try {
+        const fsSrc = buildCustomFragSource(spec)
+        const prog = linkProgram(gl, VS, fsSrc)
+        const u = {
+          rect: gl.getUniformLocation(prog, "u_rect"),
+          res: gl.getUniformLocation(prog, "u_res"),
+          rot: gl.getUniformLocation(prog, "u_rot"),
+          flip: gl.getUniformLocation(prog, "u_flip"),
+          tex: gl.getUniformLocation(prog, "tex0"),
+          alpha: gl.getUniformLocation(prog, "u_alpha"),
+          time: gl.getUniformLocation(prog, "u_time"),
+          viewport: gl.getUniformLocation(prog, "u_viewport"),
+        }
+        const customUniforms = new Map()
+        for (const [gltype, uname] of spec.variables?.uniforms || []) {
+          if (uname === "tex0" || uname === "u_time" || uname === "u_viewport") continue
+          const loc = gl.getUniformLocation(prog, uname)
+          if (loc !== null) customUniforms.set(uname, [gltype, loc])
+        }
+        this.customShaders.set(name, { prog, u, customUniforms })
+        this.stats.shadersCompiled++
+      } catch (e) {
+        console.warn("[bs_engine] custom shader compile fallback:", name, e.message)
+      }
+    }
   }
 
   _makeFbo(w, h) {
@@ -161,7 +247,8 @@ export class GLStage {
       rec.used = performance.now()
       return rec
     }
-    rec = { tex: null, w: 0, h: 0, bytes: 0, used: performance.now(), loading: true, failed: false }
+    const scale = this.packScale(coord) || 1
+    rec = { tex: null, w: 0, h: 0, scale, bytes: 0, used: performance.now(), loading: true, failed: false }
     this.texCache.set(key, rec)
     Promise.resolve(this.fetchAsset(coord))
       .then((blob) => createImageBitmap(blob, { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }))
@@ -280,9 +367,10 @@ export class GLStage {
     }
   }
 
-  _drawQuad(tex, rect, { solid = false, color = [0, 0, 0, 1], alpha = 1, rot = 0, flipX = 1, flipY = 1, boil = 0, time = 0 } = {}) {
+  _drawQuadBase(tex, rect, { solid = false, color = [0, 0, 0, 1], alpha = 1, rot = 0, flipX = 1, flipY = 1 } = {}) {
     const gl = this.gl
-    const u = this.u
+    const u = this.baseU
+    gl.useProgram(this.baseProg)
     gl.uniform4f(u.rect, rect[0], rect[1], rect[2], rect[3])
     gl.uniform2f(u.res, this.W, this.H)
     gl.uniform1f(u.rot, rot)
@@ -290,13 +378,41 @@ export class GLStage {
     gl.uniform1i(u.solid, solid ? 1 : 0)
     gl.uniform4f(u.color, color[0], color[1], color[2], color[3])
     gl.uniform1f(u.alpha, alpha)
-    gl.uniform1f(u.boil, boil)
-    gl.uniform1f(u.time, time)
     if (!solid && tex) {
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, tex)
       gl.uniform1i(u.tex, 0)
     }
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+    this.stats.draws++
+  }
+
+  _drawQuadShader(shaderName, tex, rect, { alpha = 1, rot = 0, flipX = 1, flipY = 1, time = 0, uniforms = {} } = {}) {
+    const sh = this.customShaders.get(shaderName)
+    if (!sh) {
+      this._drawQuadBase(tex, rect, { alpha, rot, flipX, flipY })
+      return
+    }
+    const gl = this.gl
+    const u = sh.u
+    gl.useProgram(sh.prog)
+    gl.uniform4f(u.rect, rect[0], rect[1], rect[2], rect[3])
+    gl.uniform2f(u.res, this.W, this.H)
+    gl.uniform1f(u.rot, rot)
+    gl.uniform2f(u.flip, flipX, flipY)
+    gl.uniform1f(u.alpha, alpha)
+    if (u.time !== null) gl.uniform1f(u.time, time)
+    if (u.viewport !== null) gl.uniform4f(u.viewport, 0, 0, rect[2], rect[3])
+    for (const [uname, [gltype, loc]] of sh.customUniforms) {
+      const val = uniforms[uname]
+      if (gltype === "float") gl.uniform1f(loc, typeof val === "number" ? val : uname === "u_frame" ? 4.0 : 0.0)
+      else if (gltype === "vec2" && Array.isArray(val)) gl.uniform2f(loc, val[0] || 0, val[1] || 0)
+      else if (gltype === "vec3" && Array.isArray(val)) gl.uniform3f(loc, val[0] || 0, val[1] || 0, val[2] || 0)
+      else if (gltype === "vec4" && Array.isArray(val)) gl.uniform4f(loc, val[0] || 0, val[1] || 0, val[2] || 0, val[3] || 0)
+    }
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.uniform1i(u.tex, 0)
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
     this.stats.draws++
   }
@@ -310,31 +426,29 @@ export class GLStage {
     gl.viewport(0, 0, this.W, this.H)
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-    gl.clearColor(0.03, 0.03, 0.04, 1)
+    gl.clearColor(0.0, 0.0, 0.0, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    gl.useProgram(this.prog)
     gl.bindVertexArray(this.vao)
 
     for (const item of drawList) {
       const p = item.props || {}
       const alpha = p.alpha != null ? Math.max(0, Math.min(1, p.alpha)) : 1
       if (alpha <= 0.001) continue
-      const boil = item.boil ? 1.0 : 0.0
       const rot = ((p.rotate || 0) * Math.PI) / 180
       const zoom = p.zoom != null ? p.zoom : 1
       const xzoom = (p.xzoom != null ? p.xzoom : 1) * zoom
       const yzoom = (p.yzoom != null ? p.yzoom : 1) * zoom
-      const pxOff = (item.parallax || 0) * this.mouseX
-      const pyOff = (item.parallax || 0) * this.mouseY
+      const pxOff = Math.round((item.parallax || 0) * this.mouseX)
+      const pyOff = Math.round((item.parallax || 0) * this.mouseY)
 
       if (item.kind === "solid") {
-        this._drawQuad(null, [0, 0, this.W, this.H], { solid: true, color: parseHexColor(item.color), alpha })
+        this._drawQuadBase(null, [0, 0, this.W, this.H], { solid: true, color: parseHexColor(item.color), alpha })
         continue
       }
 
       let tex = null
-      let bw = 1920
-      let bh = 1080
+      let baseW = 1920
+      let baseH = 1080
       if (item.kind === "movie") {
         const rec = this._ensureMovie(item.coord, item.loop !== false)
         if (rec.video.readyState >= 2) {
@@ -352,46 +466,50 @@ export class GLStage {
             }
           }
           tex = rec.tex
-          bw = rec.w
-          bh = rec.h
+          baseW = rec.w
+          baseH = rec.h
         }
       } else if (item.kind === "image") {
         const rec = this._ensureTex(item.coord)
         if (rec.tex) {
           tex = rec.tex
-          bw = rec.w
-          bh = rec.h
+          baseW = rec.w * rec.scale
+          baseH = rec.h * rec.scale
         }
       }
       if (!tex) continue
 
-      // Mobile-art textures are pre-scaled (e.g. 960x540 or 1280x720) full-frame 16:9 plates:
-      // stretch any 16:9 background/plate cleanly to 1920x1080.
-      const aspect = bw / Math.max(1, bh)
-      const isFullPlate = (bw >= 1800 && bh >= 1000) || (Math.abs(aspect - 16 / 9) < 0.04 && bw >= 800)
-      const baseW = isFullPlate ? this.W : bw
-      const baseH = isFullPlate ? this.H : bh
-      // Overscan slightly when parallax is active so edges never expose black bars
-      const pScale = item.parallax && isFullPlate ? 1.045 : 1.0
-      const dw = baseW * Math.abs(xzoom) * pScale
-      const dh = baseH * Math.abs(yzoom) * pScale
-      const xalign = p.xalign != null ? p.xalign : p.align != null ? p.align : 0.5
-      const yalign = p.yalign != null ? p.yalign : isFullPlate ? 0.5 : 1.0
-      const xpos = p.xpos != null ? (Math.abs(p.xpos) <= 2 ? p.xpos * this.W : p.xpos) : xalign * this.W
-      const ypos = p.ypos != null ? (Math.abs(p.ypos) <= 2 ? p.ypos * this.H : p.ypos) : yalign * this.H
-      const xanchor = p.xanchor != null ? (Math.abs(p.xanchor) <= 2 ? p.xanchor * dw : p.xanchor) : xalign * dw
-      const yanchor = p.yanchor != null ? (Math.abs(p.yanchor) <= 2 ? p.yanchor * dh : p.yanchor) : yalign * dh
+      // Exact Ren'Py `default` placement (NO invented stretch!):
+      // xalign defaults to 0.5, yalign defaults to 1.0 (bottom-aligned in 1920x1080).
+      const dw = baseW * Math.abs(xzoom)
+      const dh = baseH * Math.abs(yzoom)
+      const xalign = p.xalign != null ? p.xalign : Array.isArray(p.align) ? p.align[0] : 0.5
+      const yalign = p.yalign != null ? p.yalign : Array.isArray(p.align) ? p.align[1] : 1.0
+      const xpos = p.xpos != null ? posPx(p.xpos, this.W) : xalign * this.W
+      const ypos = p.ypos != null ? posPx(p.ypos, this.H) : yalign * this.H
+      const xanchor = p.xanchor != null ? anchorPx(p.xanchor, dw) : xalign * dw
+      const yanchor = p.yanchor != null ? anchorPx(p.yanchor, dh) : yalign * dh
       const x = xpos - xanchor + (p.xoffset || 0) + pxOff
       const y = ypos - yanchor + (p.yoffset || 0) + pyOff
 
-      this._drawQuad(tex, [x, y, dw, dh], {
-        alpha,
-        rot,
-        flipX: xzoom < 0 ? -1 : 1,
-        flipY: yzoom < 0 ? -1 : 1,
-        boil,
-        time: tSec,
-      })
+      const shaderName = item.shader || (typeof p.shader === "string" ? p.shader : null)
+      if (shaderName && this.customShaders.has(shaderName)) {
+        this._drawQuadShader(shaderName, tex, [x, y, dw, dh], {
+          alpha,
+          rot,
+          flipX: xzoom < 0 ? -1 : 1,
+          flipY: yzoom < 0 ? -1 : 1,
+          time: tSec,
+          uniforms: item.uniforms || p,
+        })
+      } else {
+        this._drawQuadBase(tex, [x, y, dw, dh], {
+          alpha,
+          rot,
+          flipX: xzoom < 0 ? -1 : 1,
+          flipY: yzoom < 0 ? -1 : 1,
+        })
+      }
     }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
@@ -406,23 +524,23 @@ export class GLStage {
       const kind = this.transition.kind
       if (progT >= 1) {
         this.transition = null
-        this._drawQuad(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1 })
+        this._drawQuadBase(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1 })
       } else if (kind === "dissolve") {
-        this._drawQuad(this.prevFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: 1 })
-        this._drawQuad(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: progT })
+        this._drawQuadBase(this.prevFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: 1 })
+        this._drawQuadBase(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: progT })
       } else if (kind === "fade") {
         if (progT < 0.5) {
-          this._drawQuad(this.prevFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: 1 - progT * 2 })
+          this._drawQuadBase(this.prevFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: 1 - progT * 2 })
         } else {
-          this._drawQuad(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: (progT - 0.5) * 2 })
+          this._drawQuadBase(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: (progT - 0.5) * 2 })
         }
       } else {
         if (kind === "hpunch") shakeX = Math.sin(progT * Math.PI * 6) * (1 - progT) * 20
         if (kind === "vpunch") shakeY = Math.sin(progT * Math.PI * 6) * (1 - progT) * 20
-        this._drawQuad(this.curFbo.tex, [shakeX, shakeY, this.W, this.H], { flipY: -1 })
+        this._drawQuadBase(this.curFbo.tex, [shakeX, shakeY, this.W, this.H], { flipY: -1 })
       }
     } else {
-      this._drawQuad(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1 })
+      this._drawQuadBase(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1 })
     }
   }
 
