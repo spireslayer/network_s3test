@@ -320,7 +320,7 @@ def stage_bseng(out: Path):
     for p in sorted((stp_dist / "chunks" / "ru").glob("*.json.gz")):
         if not p.name.startswith("._"):
             link(p, stp_out / "chunks" / "ru" / p.name)
-    return write_release_manifest(out, "bseng", "bseng-stp-a2")
+    return write_release_manifest(out, "bseng", "bseng-stp-a3")
 
 
 STAGERS = {

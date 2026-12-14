@@ -1,6 +1,7 @@
-// WebGL2 GPU compositor for bs_engine (v3: compiles real Ren'Py `renpy.register_shader`
-// GLSL shaders directly into WebGL2, exact Ren'Py default placement + Position/Transform math,
-// exact logical pixel scaling for mobile-art, MouseParallax, bounded VRAM LRU, FBO transitions).
+// WebGL2 GPU compositor for bs_engine (v4: atomic double-buffered scene commit with ZERO
+// partial-layer pop-in, priority-queued texture loader, real compiled Ren'Py GLSL shaders,
+// 9-tap blur, full Fade(out,hold,in,color)/flash/Dissolve/ImageDissolve/hpunch/vpunch transitions,
+// exact Ren'Py default placement + Position/Transform/ATL math, MouseParallax, bounded VRAM LRU).
 
 const VS = `#version 300 es
 precision highp float;
@@ -32,12 +33,46 @@ uniform sampler2D tex0;
 uniform int u_solid;
 uniform vec4 u_color;
 uniform float u_alpha;
+uniform float u_blur;
+uniform vec2 u_texel;
 void main() {
   if (u_solid == 1) {
     outColor = vec4(u_color.rgb * (u_color.a * u_alpha), u_color.a * u_alpha);
     return;
   }
+  if (u_blur > 0.25) {
+    vec2 stepUv = u_texel * min(u_blur, 24.0) * 0.65;
+    vec4 acc = texture(tex0, v_tex_coord) * 0.227027;
+    acc += texture(tex0, clamp(v_tex_coord + vec2(stepUv.x, 0.0), 0.001, 0.999)) * 0.1945946;
+    acc += texture(tex0, clamp(v_tex_coord - vec2(stepUv.x, 0.0), 0.001, 0.999)) * 0.1945946;
+    acc += texture(tex0, clamp(v_tex_coord + vec2(0.0, stepUv.y), 0.001, 0.999)) * 0.1945946;
+    acc += texture(tex0, clamp(v_tex_coord - vec2(0.0, stepUv.y), 0.001, 0.999)) * 0.1945946;
+    acc += texture(tex0, clamp(v_tex_coord + stepUv * 1.4, 0.001, 0.999)) * 0.0472973;
+    acc += texture(tex0, clamp(v_tex_coord - stepUv * 1.4, 0.001, 0.999)) * 0.0472973;
+    acc += texture(tex0, clamp(v_tex_coord + vec2(stepUv.x, -stepUv.y) * 1.4, 0.001, 0.999)) * 0.0472973;
+    acc += texture(tex0, clamp(v_tex_coord + vec2(-stepUv.x, stepUv.y) * 1.4, 0.001, 0.999)) * 0.0472973;
+    outColor = acc * u_alpha;
+    return;
+  }
   outColor = texture(tex0, v_tex_coord) * u_alpha;
+}`
+
+const FS_IMAGEDISSOLVE = `#version 300 es
+precision highp float;
+in vec2 v_tex_coord;
+out vec4 outColor;
+uniform sampler2D texPrev;
+uniform sampler2D texCur;
+uniform sampler2D texMask;
+uniform float u_prog;
+uniform float u_reverse;
+void main() {
+  vec4 a = texture(texPrev, v_tex_coord);
+  vec4 b = texture(texCur, v_tex_coord);
+  float m = texture(texMask, vec2(v_tex_coord.x, 1.0 - v_tex_coord.y)).r;
+  if (u_reverse > 0.5) m = 1.0 - m;
+  float k = clamp((u_prog * 1.25 - m) / 0.25, 0.0, 1.0);
+  outColor = mix(a, b, k);
 }`
 
 function compileShader(gl, type, src) {
@@ -131,12 +166,12 @@ function anchorPx(val, size) {
 export class GLStage {
   constructor(canvas, { fetchAsset, maxVramMB, packScale } = {}) {
     this.canvas = canvas
-    this.fetchAsset = fetchAsset // (coord) => Promise<Blob>
+    this.fetchAsset = fetchAsset
     this.packScale = packScale || (() => 1)
     this.W = 1920
     this.H = 1080
     const touch = typeof navigator !== "undefined" && navigator.maxTouchPoints > 0
-    this.vramBudget = (maxVramMB || (touch ? 48 : 96)) << 20
+    this.vramBudget = (maxVramMB || (touch ? 64 : 144)) << 20
 
     const gl = canvas.getContext("webgl2", {
       alpha: false,
@@ -157,9 +192,24 @@ export class GLStage {
       solid: gl.getUniformLocation(this.baseProg, "u_solid"),
       color: gl.getUniformLocation(this.baseProg, "u_color"),
       alpha: gl.getUniformLocation(this.baseProg, "u_alpha"),
+      blur: gl.getUniformLocation(this.baseProg, "u_blur"),
+      texel: gl.getUniformLocation(this.baseProg, "u_texel"),
     }
 
-    this.customShaders = new Map() // shaderName -> { prog, u: { rect,res,rot,flip,tex,alpha,time,viewport }, customUniforms: Map<name,[gltype,loc]> }
+    this.idProg = linkProgram(gl, VS, FS_IMAGEDISSOLVE)
+    this.idU = {
+      rect: gl.getUniformLocation(this.idProg, "u_rect"),
+      res: gl.getUniformLocation(this.idProg, "u_res"),
+      rot: gl.getUniformLocation(this.idProg, "u_rot"),
+      flip: gl.getUniformLocation(this.idProg, "u_flip"),
+      texPrev: gl.getUniformLocation(this.idProg, "texPrev"),
+      texCur: gl.getUniformLocation(this.idProg, "texCur"),
+      texMask: gl.getUniformLocation(this.idProg, "texMask"),
+      prog: gl.getUniformLocation(this.idProg, "u_prog"),
+      reverse: gl.getUniformLocation(this.idProg, "u_reverse"),
+    }
+
+    this.customShaders = new Map()
 
     const vao = gl.createVertexArray()
     gl.bindVertexArray(vao)
@@ -174,12 +224,34 @@ export class GLStage {
     this.curFbo = this._makeFbo(this.W, this.H)
     this.prevFbo = this._makeFbo(this.W, this.H)
 
-    this.texCache = new Map() // key -> { tex, w, h, scale, bytes, used, loading, failed }
-    this.movies = new Map() // key -> { video, blobUrl, tex, w, h, bytes, used, lastT }
+    this.texCache = new Map()
+    this.movies = new Map()
     this.vramBytes = this.W * this.H * 4 * 2
-    this.stats = { imagesLoaded: 0, imagesFailed: 0, moviesLoaded: 0, evictions: 0, draws: 0, shadersCompiled: 0 }
+    this.stats = {
+      imagesLoaded: 0,
+      imagesFailed: 0,
+      moviesLoaded: 0,
+      evictions: 0,
+      draws: 0,
+      shadersCompiled: 0,
+      atomicWaits: 0,
+      maxWaitMs: 0,
+    }
+
+    // Priority-bounded texture loading queue (priority 0 = active scene, priority 1 = prefetch)
+    this._loadQueue = []
+    this._inFlight = 0
+    this._maxConcurrent = 6
+
+    // Atomic scene commit state
+    this.hasCommittedFrame = false
+    this._lastCommittedKey = ""
+    this._waitingKey = ""
+    this._waitStartMs = 0
+    this.pendingTransition = null
     this.transition = null
-    this.mouseX = 0 // -0.5..+0.5 for MouseParallax
+
+    this.mouseX = 0
     this.mouseY = 0
   }
 
@@ -235,52 +307,90 @@ export class GLStage {
     return Array.isArray(coord) ? `${coord[0]}:${coord[1]}:${coord[2]}` : String(coord)
   }
 
-  preload(coord) {
+  preload(coord, priority = 1) {
     if (!coord) return
-    this._ensureTex(coord)
+    this._ensureTex(coord, priority)
   }
 
-  _ensureTex(coord) {
+  isReady(coord) {
+    if (!coord) return true
+    const rec = this.texCache.get(this._coordKey(coord))
+    return !!(rec && (rec.tex || rec.failed))
+  }
+
+  _pumpQueue() {
+    while (this._inFlight < this._maxConcurrent && this._loadQueue.length > 0) {
+      // Pick highest priority (lowest numeric priority value)
+      let bestIdx = 0
+      for (let i = 1; i < this._loadQueue.length; i++) {
+        if (this._loadQueue[i].priority < this._loadQueue[bestIdx].priority) bestIdx = i
+      }
+      const job = this._loadQueue.splice(bestIdx, 1)[0]
+      if (this.texCache.get(job.key) !== job.rec) continue
+      this._inFlight++
+      Promise.resolve(this.fetchAsset(job.coord))
+        .then((blob) => createImageBitmap(blob, { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }))
+        .then((bmp) => {
+          if (this.texCache.get(job.key) !== job.rec) {
+            bmp.close?.()
+            return
+          }
+          const gl = this.gl
+          const tex = gl.createTexture()
+          gl.bindTexture(gl.TEXTURE_2D, tex)
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp)
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+          job.rec.tex = tex
+          job.rec.w = bmp.width
+          job.rec.h = bmp.height
+          job.rec.bytes = bmp.width * bmp.height * 4
+          job.rec.loading = false
+          this.vramBytes += job.rec.bytes
+          this.stats.imagesLoaded++
+          bmp.close?.()
+          this.gc(false)
+        })
+        .catch(() => {
+          job.rec.loading = false
+          job.rec.failed = true
+          this.stats.imagesFailed++
+        })
+        .finally(() => {
+          this._inFlight--
+          this._pumpQueue()
+        })
+    }
+  }
+
+  _ensureTex(coord, priority = 0) {
     const key = this._coordKey(coord)
     let rec = this.texCache.get(key)
     if (rec) {
       rec.used = performance.now()
+      // Promote queued speculative prefetch to Priority 0 if now actively needed!
+      if (rec.loading && priority === 0) {
+        const qItem = this._loadQueue.find((j) => j.key === key)
+        if (qItem) qItem.priority = 0
+      }
       return rec
     }
     const scale = this.packScale(coord) || 1
     rec = { tex: null, w: 0, h: 0, scale, bytes: 0, used: performance.now(), loading: true, failed: false }
     this.texCache.set(key, rec)
-    Promise.resolve(this.fetchAsset(coord))
-      .then((blob) => createImageBitmap(blob, { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }))
-      .then((bmp) => {
-        if (this.texCache.get(key) !== rec) {
-          bmp.close?.()
-          return
-        }
-        const gl = this.gl
-        const tex = gl.createTexture()
-        gl.bindTexture(gl.TEXTURE_2D, tex)
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp)
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-        rec.tex = tex
-        rec.w = bmp.width
-        rec.h = bmp.height
-        rec.bytes = bmp.width * bmp.height * 4
-        rec.loading = false
-        this.vramBytes += rec.bytes
-        this.stats.imagesLoaded++
-        bmp.close?.()
-        this.gc(false)
-      })
-      .catch(() => {
-        rec.loading = false
-        rec.failed = true
-        this.stats.imagesFailed++
-      })
+    // Trim stale speculative prefetches if queue grows too long
+    if (priority > 0 && this._loadQueue.length > 24) {
+      const dropIdx = this._loadQueue.findIndex((j) => j.priority > 0)
+      if (dropIdx >= 0) {
+        const dropped = this._loadQueue.splice(dropIdx, 1)[0]
+        if (this.texCache.get(dropped.key) === dropped.rec) this.texCache.delete(dropped.key)
+      }
+    }
+    this._loadQueue.push({ key, coord, rec, priority })
+    this._pumpQueue()
     return rec
   }
 
@@ -319,6 +429,7 @@ export class GLStage {
   }
 
   capturePrevForTransition() {
+    if (!this.hasCommittedFrame) return
     const gl = this.gl
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.curFbo.fbo)
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.prevFbo.fbo)
@@ -326,13 +437,19 @@ export class GLStage {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
   }
 
-  startTransition(tr) {
+  startTransition(tr, maskCoord = null) {
     if (!tr || tr.kind === "none") return
-    if (tr.kind === "dissolve" || tr.kind === "fade" || tr.kind === "hpunch" || tr.kind === "vpunch") {
-      this.transition = {
+    if (tr.kind === "dissolve" || tr.kind === "fade" || tr.kind === "hpunch" || tr.kind === "vpunch" || tr.kind === "imagedissolve") {
+      if (maskCoord) this._ensureTex(maskCoord, 0)
+      this.pendingTransition = {
         kind: tr.kind,
-        startMs: performance.now(),
-        dur: Math.max(0.12, tr.dur || (tr.out || 0.35) + (tr.in || 0.35)) * 1000,
+        dur: Math.max(0.08, tr.dur || (tr.out || 0.4) + (tr.hold || 0) + (tr.in || 0.4)) * 1000,
+        outMs: (tr.out ?? 0.5) * 1000,
+        holdMs: (tr.hold ?? 0) * 1000,
+        inMs: (tr.in ?? 0.5) * 1000,
+        color: parseHexColor(tr.color || "#000000"),
+        maskCoord,
+        reverse: !!tr.reverse,
       }
     }
   }
@@ -343,7 +460,7 @@ export class GLStage {
     const candidates = []
     for (const [k, rec] of this.texCache) {
       if (!rec.tex || (pinnedKeys && pinnedKeys.has(k))) continue
-      if (aggressive || now - rec.used > 5000) candidates.push([k, rec])
+      if (aggressive || now - rec.used > 6000) candidates.push([k, rec])
     }
     candidates.sort((a, b) => a[1].used - b[1].used)
     for (const [k, rec] of candidates) {
@@ -367,7 +484,7 @@ export class GLStage {
     }
   }
 
-  _drawQuadBase(tex, rect, { solid = false, color = [0, 0, 0, 1], alpha = 1, rot = 0, flipX = 1, flipY = 1 } = {}) {
+  _drawQuadBase(tex, rect, { solid = false, color = [0, 0, 0, 1], alpha = 1, rot = 0, flipX = 1, flipY = 1, blur = 0, texW = 1920, texH = 1080 } = {}) {
     const gl = this.gl
     const u = this.baseU
     gl.useProgram(this.baseProg)
@@ -378,6 +495,8 @@ export class GLStage {
     gl.uniform1i(u.solid, solid ? 1 : 0)
     gl.uniform4f(u.color, color[0], color[1], color[2], color[3])
     gl.uniform1f(u.alpha, alpha)
+    gl.uniform1f(u.blur, blur)
+    gl.uniform2f(u.texel, 1 / Math.max(1, texW), 1 / Math.max(1, texH))
     if (!solid && tex) {
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, tex)
@@ -422,6 +541,56 @@ export class GLStage {
     const tSec = nowMs * 0.001
     this.stats.draws = 0
 
+    // 1. Atomic scene-readiness barrier: kick off ALL textures in drawList at Priority 0,
+    // and check if every image in this scene is uploaded to GPU before committing!
+    let allReady = true
+    const keyParts = []
+    for (const item of drawList) {
+      if (item.kind === "image" && item.coord) {
+        const rec = this._ensureTex(item.coord, 0)
+        keyParts.push(this._coordKey(item.coord))
+        if (!rec.tex && !rec.failed) allReady = false
+      } else if (item.kind === "movie" && item.coord) {
+        const rec = this._ensureMovie(item.coord, item.loop !== false)
+        keyParts.push("m:" + this._coordKey(item.coord))
+        if (rec.video.readyState < 2) allReady = false
+      } else if (item.kind === "solid") {
+        keyParts.push("s:" + (item.color || "#000"))
+      }
+    }
+    const sceneKey = keyParts.join("|")
+
+    if (!allReady) {
+      if (this._waitingKey !== sceneKey) {
+        this._waitingKey = sceneKey
+        this._waitStartMs = nowMs
+        this.stats.atomicWaits++
+      }
+      const waited = nowMs - this._waitStartMs
+      // Hold previous complete scene cleanly instead of flashing black or drawing partial layers!
+      if (this.hasCommittedFrame && waited < 3500) {
+        this._presentToScreen(nowMs)
+        return
+      }
+    } else if (this._waitingKey === sceneKey && this._waitStartMs > 0) {
+      const waited = Math.round(nowMs - this._waitStartMs)
+      if (waited > this.stats.maxWaitMs) this.stats.maxWaitMs = waited
+      this._waitingKey = ""
+      this._waitStartMs = 0
+    }
+
+    // 2. If scene changed and we have a pending transition, snapshot prevFbo right before committing
+    // and arm the transition cleanly from t = 0!
+    if (this.pendingTransition && allReady) {
+      if (this.hasCommittedFrame && sceneKey !== this._lastCommittedKey) {
+        this.capturePrevForTransition()
+      }
+      this.transition = Object.assign({ startMs: nowMs }, this.pendingTransition)
+      this.pendingTransition = null
+    }
+    this._lastCommittedKey = sceneKey
+
+    // 3. Render complete scene atomically into curFbo
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.curFbo.fbo)
     gl.viewport(0, 0, this.W, this.H)
     gl.enable(gl.BLEND)
@@ -440,6 +609,7 @@ export class GLStage {
       const yzoom = (p.yzoom != null ? p.yzoom : 1) * zoom
       const pxOff = Math.round((item.parallax || 0) * this.mouseX)
       const pyOff = Math.round((item.parallax || 0) * this.mouseY)
+      const blur = typeof p.blur === "number" ? p.blur : 0
 
       if (item.kind === "solid") {
         this._drawQuadBase(null, [0, 0, this.W, this.H], { solid: true, color: parseHexColor(item.color), alpha })
@@ -449,6 +619,8 @@ export class GLStage {
       let tex = null
       let baseW = 1920
       let baseH = 1080
+      let rawW = 1920
+      let rawH = 1080
       if (item.kind === "movie") {
         const rec = this._ensureMovie(item.coord, item.loop !== false)
         if (rec.video.readyState >= 2) {
@@ -466,21 +638,21 @@ export class GLStage {
             }
           }
           tex = rec.tex
-          baseW = rec.w
-          baseH = rec.h
+          baseW = rawW = rec.w
+          baseH = rawH = rec.h
         }
       } else if (item.kind === "image") {
-        const rec = this._ensureTex(item.coord)
+        const rec = this._ensureTex(item.coord, 0)
         if (rec.tex) {
           tex = rec.tex
+          rawW = rec.w
+          rawH = rec.h
           baseW = rec.w * rec.scale
           baseH = rec.h * rec.scale
         }
       }
       if (!tex) continue
 
-      // Exact Ren'Py `default` placement (NO invented stretch!):
-      // xalign defaults to 0.5, yalign defaults to 1.0 (bottom-aligned in 1920x1080).
       const dw = baseW * Math.abs(xzoom)
       const dh = baseH * Math.abs(yzoom)
       const xalign = p.xalign != null ? p.xalign : Array.isArray(p.align) ? p.align[0] : 0.5
@@ -493,7 +665,7 @@ export class GLStage {
       const y = ypos - yanchor + (p.yoffset || 0) + pyOff
 
       const shaderName = item.shader || (typeof p.shader === "string" ? p.shader : null)
-      if (shaderName && this.customShaders.has(shaderName)) {
+      if (shaderName && this.customShaders.has(shaderName) && blur <= 0.25) {
         this._drawQuadShader(shaderName, tex, [x, y, dw, dh], {
           alpha,
           rot,
@@ -508,35 +680,78 @@ export class GLStage {
           rot,
           flipX: xzoom < 0 ? -1 : 1,
           flipY: yzoom < 0 ? -1 : 1,
+          blur,
+          texW: rawW,
+          texH: rawH,
         })
       }
     }
 
+    if (drawList.length > 0 && allReady) this.hasCommittedFrame = true
+    this._presentToScreen(nowMs)
+  }
+
+  _presentToScreen(nowMs) {
+    const gl = this.gl
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.viewport(0, 0, this.canvas.width, this.canvas.height)
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     gl.clearColor(0, 0, 0, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.bindVertexArray(this.vao)
 
-    let shakeX = 0
-    let shakeY = 0
     if (this.transition) {
-      const progT = Math.min(1, (nowMs - this.transition.startMs) / this.transition.dur)
-      const kind = this.transition.kind
+      const tr = this.transition
+      const elapsed = nowMs - tr.startMs
+      const progT = Math.min(1, elapsed / Math.max(1, tr.dur))
       if (progT >= 1) {
         this.transition = null
         this._drawQuadBase(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1 })
-      } else if (kind === "dissolve") {
+      } else if (tr.kind === "dissolve") {
         this._drawQuadBase(this.prevFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: 1 })
         this._drawQuadBase(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: progT })
-      } else if (kind === "fade") {
-        if (progT < 0.5) {
-          this._drawQuadBase(this.prevFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: 1 - progT * 2 })
+      } else if (tr.kind === "fade") {
+        const col = tr.color || [0, 0, 0, 1]
+        if (elapsed < tr.outMs) {
+          const f = tr.outMs > 0 ? elapsed / tr.outMs : 1
+          this._drawQuadBase(this.prevFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: 1 })
+          this._drawQuadBase(null, [0, 0, this.W, this.H], { solid: true, color: col, alpha: f })
+        } else if (elapsed < tr.outMs + tr.holdMs) {
+          this._drawQuadBase(null, [0, 0, this.W, this.H], { solid: true, color: col, alpha: 1 })
         } else {
-          this._drawQuadBase(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: (progT - 0.5) * 2 })
+          const f = tr.inMs > 0 ? (elapsed - tr.outMs - tr.holdMs) / tr.inMs : 1
+          this._drawQuadBase(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: 1 })
+          this._drawQuadBase(null, [0, 0, this.W, this.H], { solid: true, color: col, alpha: Math.max(0, 1 - f) })
+        }
+      } else if (tr.kind === "imagedissolve" && tr.maskCoord) {
+        const maskRec = this._ensureTex(tr.maskCoord, 0)
+        if (maskRec.tex) {
+          const u = this.idU
+          gl.useProgram(this.idProg)
+          gl.uniform4f(u.rect, 0, 0, this.W, this.H)
+          gl.uniform2f(u.res, this.W, this.H)
+          gl.uniform1f(u.rot, 0)
+          gl.uniform2f(u.flip, 1, -1)
+          gl.uniform1f(u.prog, progT)
+          gl.uniform1f(u.reverse, tr.reverse ? 1 : 0)
+          gl.activeTexture(gl.TEXTURE0)
+          gl.bindTexture(gl.TEXTURE_2D, this.prevFbo.tex)
+          gl.uniform1i(u.texPrev, 0)
+          gl.activeTexture(gl.TEXTURE1)
+          gl.bindTexture(gl.TEXTURE_2D, this.curFbo.tex)
+          gl.uniform1i(u.texCur, 1)
+          gl.activeTexture(gl.TEXTURE2)
+          gl.bindTexture(gl.TEXTURE_2D, maskRec.tex)
+          gl.uniform1i(u.texMask, 2)
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+        } else {
+          this._drawQuadBase(this.prevFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: 1 })
+          this._drawQuadBase(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1, alpha: progT })
         }
       } else {
-        if (kind === "hpunch") shakeX = Math.sin(progT * Math.PI * 6) * (1 - progT) * 20
-        if (kind === "vpunch") shakeY = Math.sin(progT * Math.PI * 6) * (1 - progT) * 20
+        const shakeX = tr.kind === "hpunch" ? Math.sin(progT * Math.PI * 6) * (1 - progT) * 20 : 0
+        const shakeY = tr.kind === "vpunch" ? Math.sin(progT * Math.PI * 6) * (1 - progT) * 20 : 0
         this._drawQuadBase(this.curFbo.tex, [shakeX, shakeY, this.W, this.H], { flipY: -1 })
       }
     } else {

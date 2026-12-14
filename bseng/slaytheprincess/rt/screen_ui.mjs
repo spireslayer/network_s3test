@@ -29,12 +29,22 @@ function outlinesToTextShadow(outlines) {
     const col = String(row[1] || "#000000")
     const ox = Number(row[2]) || 0
     const oy = Number(row[3]) || 0
-    const dirs = [
-      [-r, 0], [r, 0], [0, -r], [0, r],
-      [-r, -r], [r, -r], [-r, r], [r, r],
-    ]
-    for (const [dx, dy] of dirs) {
-      parts.push(`${dx + ox}px ${dy + oy}px ${Math.max(1, Math.round(r * 0.5))}px ${col}`)
+    // Crisp 0px-blur circular stroke ring matching FreeType FT_Stroker (no muddy halo!)
+    const steps = r >= 3 ? 16 : 8
+    for (let i = 0; i < steps; i++) {
+      const ang = (i * Math.PI * 2) / steps
+      const dx = +(Math.cos(ang) * r + ox).toFixed(2)
+      const dy = +(Math.sin(ang) * r + oy).toFixed(2)
+      parts.push(`${dx}px ${dy}px 0px ${col}`)
+    }
+    if (r >= 2.5) {
+      const r2 = r * 0.55
+      for (let i = 0; i < 8; i++) {
+        const ang = (i * Math.PI * 2) / 8
+        const dx = +(Math.cos(ang) * r2 + ox).toFixed(2)
+        const dy = +(Math.sin(ang) * r2 + oy).toFixed(2)
+        parts.push(`${dx}px ${dy}px 0px ${col}`)
+      }
     }
   }
   return parts.join(", ")
@@ -56,11 +66,13 @@ function formatSlotTime(ts) {
 }
 
 export class ScreenUI {
-  constructor({ root, engine, ui, fetchAsset, onActionHook }) {
+  constructor({ root, engine, ui, fetchAsset, localBootUrl = "./boot/", cursorTarget = null, onActionHook }) {
     this.root = root // 1920x1080 virtual DOM container
     this.engine = engine
     this.ui = ui
     this.fetchAsset = fetchAsset
+    this.localBootUrl = localBootUrl
+    this.cursorTarget = cursorTarget || root.parentElement || document.body
     this.onActionHook = onActionHook || (() => {})
 
     this.fontFamilies = new Map() // lowPath -> CSS family name
@@ -68,8 +80,12 @@ export class ScreenUI {
     this.imgUrls = new Map() // lowPath -> blob URL (or null while loading)
     this.imgPromises = new Map()
     this.imgDims = new Map() // lowPath -> [w, h]
+    this.cursorUrls = new Map() // cursorName -> CSS cursor string
+    this._activeCursorKey = null
+    this._uiWarmed = false
 
     this.menuStack = [] // e.g. ["main_menu"] or ["preferences"] or ["save"]
+    this.screenVars = new Map() // screenName -> { varName: val } for SetScreenVariable
     this.confirmModal = null // { message, yesAction, noAction }
     this.filePage = 1
     this.fileMode = "load" // "save" | "load"
@@ -83,9 +99,9 @@ export class ScreenUI {
     this.hoveredChoiceIdx = -1
     this.toastMsg = null
     this.toastTimer = null
-    this.keyBindings = [] // active screen _key bindings
+    this.keyBindings = []
 
-    // Clean base styles for the virtual 1920x1080 layer
+    // Clean base styles for the virtual 1920x1080 layer (matching Ren'Py FreeType grayscale AA, never bold)
     this.root.style.position = "absolute"
     this.root.style.left = "0"
     this.root.style.top = "0"
@@ -95,12 +111,18 @@ export class ScreenUI {
     this.root.style.pointerEvents = "none"
     this.root.style.userSelect = "none"
     this.root.style.overflow = "hidden"
+    this.root.style.fontWeight = "400"
+    this.root.style.fontSynthesis = "style"
+    this.root.style.webkitFontSmoothing = "antialiased"
+    this.root.style.MozOsxFontSmoothing = "grayscale"
+    this.root.style.textRendering = "geometricPrecision"
 
     this._onKeyDown = (e) => this._handleKey(e)
     window.addEventListener("keydown", this._onKeyDown)
 
-    // Preload primary fonts (fast ~87KB Kelmscott + active language font)
     this._preloadPrimaryFonts()
+    this._syncCursor()
+    setTimeout(() => this.warmUiAssets(), 180)
   }
 
   destroy() {
@@ -172,25 +194,36 @@ export class ScreenUI {
   _fontFamilyFor(fontPath) {
     if (!fontPath) return 'Georgia, "Times New Roman", serif'
     const low = String(fontPath).toLowerCase()
-    if (low.includes("dejavusans")) {
-      return '"DejaVu Sans", "Liberation Sans", "Helvetica Neue", Arial, sans-serif'
-    }
     if (this.fontFamilies.has(low)) return this.fontFamilies.get(low)
+    if (low.includes("dejavusans")) {
+      const fam = "BSFont_DejaVuSans"
+      const fallback = `"${fam}", "DejaVu Sans", "Liberation Sans", sans-serif`
+      this.fontFamilies.set(low, fallback)
+      if (!this.fontLoading.has(low)) {
+        this.fontLoading.add(low)
+        const url = new URL("DejaVuSans.woff2", this.localBootUrl).href
+        const ff = new FontFace(fam, `url("${url}") format("woff2")`, { weight: "400", style: "normal" })
+        ff.load().then((loaded) => { document.fonts.add(loaded); this.render() }).catch(() => {})
+      }
+      return fallback
+    }
     const coord = this.engine.findUiAsset(low) || this.engine.findUiAsset(fontPath)
     if (!coord) return 'Georgia, "Times New Roman", serif'
     const fam = "BSFont_" + low.replace(/[^a-z0-9]/gi, "_")
     const fallback = low.includes("amatic") || low.includes("dokdo")
       ? `"${fam}", Georgia, serif`
       : low.includes("sans")
-        ? `"${fam}", "DejaVu Sans", sans-serif`
+        ? `"${fam}", "BSFont_DejaVuSans", sans-serif`
         : `"${fam}", Georgia, "Times New Roman", serif`
     this.fontFamilies.set(low, fallback)
     if (!this.fontLoading.has(low)) {
       this.fontLoading.add(low)
+      const isVar = low.includes("variable")
+      const desc = isVar ? { weight: "100 900", style: "normal" } : { weight: "400", style: "normal" }
       Promise.resolve(this.fetchAsset(coord))
         .then((blob) => blob.arrayBuffer())
         .then((buf) => {
-          const ff = new FontFace(fam, buf)
+          const ff = new FontFace(fam, buf, desc)
           return ff.load().then((loaded) => {
             document.fonts.add(loaded)
             this.render()
@@ -205,8 +238,69 @@ export class ScreenUI {
     const gui = this._activeGui()
     if (gui.text_font) this._fontFamilyFor(gui.text_font)
     if (gui.interface_text_font) this._fontFamilyFor(gui.interface_text_font)
-    // Also warm AmaticSC-Bold (146 KB) for Princess lines
+    if (gui.name_text_font) this._fontFamilyFor(gui.name_text_font)
+    this._fontFamilyFor("DejaVuSans.ttf")
     this._fontFamilyFor("gui/fonts/AmaticSC-Bold.ttf")
+  }
+
+  warmUiAssets() {
+    if (this._uiWarmed) return
+    this._uiWarmed = true
+    const warm = [
+      "gui/choices_backdrop.png",
+      "gui/overlay/game_menu.png",
+      "gui/button/slot_idle_background.png",
+      "gui/button/slot_hover_background.png",
+      "gui/scrollbar/vertical_idle_bar.png",
+      "gui/scrollbar/vertical_idle_thumb.png",
+      "gui/Quick Menu/auto_eng_idle.png",
+      "gui/Quick Menu/auto_eng_hover.png",
+      "gui/Quick Menu/skip_eng_idle.png",
+      "gui/Quick Menu/skip_eng_hover.png",
+      "gui/Quick Menu/journal_idle.png",
+      "gui/Quick Menu/journal_hover.png",
+      "gui/Quick Menu/save_idle.png",
+      "gui/Quick Menu/save_hover.png",
+      "gui/Quick Menu/options_idle.png",
+      "gui/Quick Menu/options_hover.png",
+    ]
+    for (const p of warm) this._getImgUrl(p, () => {})
+  }
+
+  _syncCursor() {
+    const mouseCfg = this.ui.config?.mouse
+    if (!mouseCfg || typeof mouseCfg !== "object") return
+    const key = String(this.engine.vm?.s?.vars?.["default_mouse"] || "default")
+    if (key === this._activeCursorKey && this.cursorUrls.has(key)) return
+    this._activeCursorKey = key
+    const entry = mouseCfg[key] || mouseCfg["default"]
+    if (!Array.isArray(entry) || !entry.length) return
+    const [imgPath, hx = 0, hy = 0] = entry[0]
+    if (!imgPath) return
+    if (this.cursorUrls.has(key)) {
+      this.cursorTarget.style.cursor = this.cursorUrls.get(key)
+      return
+    }
+    const coord = this.engine.findUiAsset(imgPath)
+    if (!coord) return
+    Promise.resolve(this.fetchAsset(coord))
+      .then((blob) => createImageBitmap(blob))
+      .then((bmp) => {
+        // Scale cursor cleanly to max 32x32 (browser CSS cursor spec limit on Windows/macOS)
+        const scale = Math.min(1, 32 / Math.max(bmp.width, bmp.height))
+        const w = Math.max(16, Math.round(bmp.width * scale))
+        const h = Math.max(16, Math.round(bmp.height * scale))
+        const cv = document.createElement("canvas")
+        cv.width = w
+        cv.height = h
+        const ctx = cv.getContext("2d")
+        ctx.drawImage(bmp, 0, 0, w, h)
+        bmp.close?.()
+        const css = `url("${cv.toDataURL("image/png")}") ${Math.round(hx * scale)} ${Math.round(hy * scale)}, auto`
+        this.cursorUrls.set(key, css)
+        if (this._activeCursorKey === key) this.cursorTarget.style.cursor = css
+      })
+      .catch(() => {})
   }
 
   _fontScaleFor(fontPath) {
@@ -633,6 +727,7 @@ export class ScreenUI {
     }
     if (fname === "str") return String(evalArgs()[0] ?? "")
     if (fname === "int") return parseInt(evalArgs()[0] ?? 0, 10) || 0
+    if (fname === "GamepadExists") return false
     if (fname === "Movie") return { __movie__: evalKw() }
     if (fname === "Null") return { __null__: evalKw() }
     if (fname === "SideImage") return null
@@ -685,6 +780,11 @@ export class ScreenUI {
     if (fn === "ShowMenu") return this.menuStack[this.menuStack.length - 1] === args[0]
     if (fn === "FilePage") return String(this.filePage) === String(args[0])
     if (fn === "SetVariable") return this.engine.vm.s.vars[args[0]] === args[1]
+    if (fn === "SetScreenVariable") {
+      const top = this.menuStack[this.menuStack.length - 1]
+      const sv = top ? this.screenVars.get(top) : null
+      return sv ? sv[args[0]] === args[1] : args[1] === "keyboard"
+    }
     return false
   }
 
@@ -726,10 +826,6 @@ export class ScreenUI {
       }
       case "ShowMenu": {
         const target = args[0] || "save"
-        if (target === "help") {
-          this.showToast("Click / Space: Advance • Esc: Menu • Scroll: Choices • Backspace: Rollback")
-          return
-        }
         if (target === "gallery") {
           this.showToast("Memories gallery unlocks after completing routes.")
           return
@@ -738,8 +834,26 @@ export class ScreenUI {
         return
       }
       case "Return":
-        this.closeTopScreen()
+        if (this.engine.current?.type === "call_screen" && !this.menuStack.length && !this.confirmModal) {
+          await this.engine.finishCallScreen(args[0] ?? null)
+          this.render()
+        } else {
+          this.closeTopScreen()
+        }
         return
+      case "Jump": {
+        const target = args[0]
+        if (target && Object.hasOwn(this.engine.boot.labels, target)) {
+          this.menuStack = []
+          this.confirmModal = null
+          this.engine.inMainMenu = false
+          this.engine.activeScreens.clear()
+          await this.engine.start(target)
+          this._syncBackdrop()
+          this.render()
+        }
+        return
+      }
       case "Show":
         if (args[0] || kw.screen) this.openScreen(args[0] || kw.screen)
         return
@@ -838,6 +952,16 @@ export class ScreenUI {
         if (k) this.engine.vm.s.vars[k] = v
         if (k === "persistent.performance_mode" || k === "persistent.flickering") this._syncBackdrop()
         this.render()
+        return
+      }
+      case "SetScreenVariable": {
+        const [k, v] = args
+        const top = this.menuStack[this.menuStack.length - 1] || this.engine.current?.screen
+        if (top && k) {
+          if (!this.screenVars.has(top)) this.screenVars.set(top, {})
+          this.screenVars.get(top)[k] = v
+          this.render()
+        }
         return
       }
       case "ToggleVariable": {
@@ -986,6 +1110,8 @@ export class ScreenUI {
     if (st.right_padding != null) el.style.paddingRight = st.right_padding + "px"
     if (st.top_padding != null) el.style.paddingTop = st.top_padding + "px"
     if (st.bottom_padding != null) el.style.paddingBottom = st.bottom_padding + "px"
+    if (st.xmargin != null) { el.style.marginLeft = st.xmargin + "px"; el.style.marginRight = st.xmargin + "px" }
+    if (st.ymargin != null) { el.style.marginTop = st.ymargin + "px"; el.style.marginBottom = st.ymargin + "px" }
     if (st.left_margin != null) el.style.marginLeft = st.left_margin + "px"
     if (st.right_margin != null) el.style.marginRight = st.right_margin + "px"
     if (st.top_margin != null) el.style.marginTop = st.top_margin + "px"
@@ -1029,12 +1155,24 @@ export class ScreenUI {
         el.style.transform = `translate(${tx}%, ${ty}%) translate(${ox}px, ${oy}px)`
       }
     } else if (parentLayout === "vbox") {
-      if (st.xalign != null) {
-        el.style.alignSelf = st.xalign <= 0.1 ? "flex-start" : st.xalign >= 0.9 ? "flex-end" : "center"
+      if (st.xpos != null && Math.abs(st.xpos) > 1 && st.xalign != null) {
+        // Exact Ren'Py MultiBox(vertical) + place(): left/top offset visual placement without inflating next sibling's y!
+        el.style.position = "relative"
+        el.style.left = st.xpos + "px"
+        el.style.alignSelf = "flex-start"
+        const tx = -(st.xalign * 100)
+        el.style.transform = `translate(${tx}%, 0%) translate(${st.xoffset || 0}px, ${st.yoffset || 0}px)`
+      } else {
+        if (st.xalign != null) {
+          el.style.alignSelf = st.xalign <= 0.1 ? "flex-start" : st.xalign >= 0.9 ? "flex-end" : "center"
+        }
+        if (st.xpos != null && Math.abs(st.xpos) > 1) { el.style.position = "relative"; el.style.left = st.xpos + "px" }
+        if (st.xoffset || st.yoffset) el.style.transform = `translate(${st.xoffset || 0}px, ${st.yoffset || 0}px)`
       }
-      if (st.xpos != null && Math.abs(st.xpos) > 1) el.style.marginLeft = st.xpos + "px"
-      if (st.ypos != null && Math.abs(st.ypos) > 1) el.style.marginTop = st.ypos + "px"
-      if (st.xoffset || st.yoffset) el.style.transform = `translate(${st.xoffset || 0}px, ${st.yoffset || 0}px)`
+      if (st.ypos != null && Math.abs(st.ypos) > 1) {
+        el.style.position = "relative"
+        el.style.top = st.ypos + "px"
+      }
     } else if (parentLayout === "hbox") {
       if (st.yalign != null) {
         el.style.alignSelf = st.yalign <= 0.1 ? "flex-start" : st.yalign >= 0.9 ? "flex-end" : "center"
@@ -1049,14 +1187,17 @@ export class ScreenUI {
     const scale = this._fontScaleFor(fontPath)
     const size = Math.round((Number(st.size) || 36) * scale)
     el.style.fontSize = size + "px"
-    el.style.lineHeight = "1.28"
-    if (st.color && !isTransparentHex(st.color)) el.style.color = st.color
-    else if (isTransparentHex(st.color)) el.style.color = "transparent"
+    el.style.fontWeight = st.bold ? "700" : "400"
+    el.style.fontVariationSettings = st.bold ? '"wght" 700, "wdth" 100' : '"wght" 400, "wdth" 100'
+    el.style.fontSynthesis = "style"
+    el.style.lineHeight = "1.26"
+    const col = st.color
+    if (col && !isTransparentHex(col)) el.style.color = col
+    else if (isTransparentHex(col)) el.style.color = "transparent"
     if (st.text_align != null) {
       el.style.textAlign = st.text_align >= 0.9 ? "right" : st.text_align >= 0.4 ? "center" : "left"
     }
     if (st.italic) el.style.fontStyle = "italic"
-    if (st.bold) el.style.fontWeight = "700"
     if (st.outlines) {
       const sh = outlinesToTextShadow(st.outlines)
       if (sh) el.style.textShadow = sh
@@ -1155,18 +1296,25 @@ export class ScreenUI {
           else if (idx < posVals.length) useScope[pname] = posVals[idx]
           else useScope[pname] = defExpr ? this._eval(defExpr, scope) : null
         })
+        const usePrefix = node.kw?.style_prefix ? this._eval(node.kw.style_prefix, scope) : ctx.stylePrefix
         const subCtx = Object.assign({}, ctx, {
           screenName: node.t,
-          stylePrefix: target.kw?.style_prefix ? this._eval(target.kw.style_prefix, useScope) : ctx.stylePrefix,
+          stylePrefix: target.kw?.style_prefix ? this._eval(target.kw.style_prefix, useScope) : usePrefix,
           transclude: node.c || [],
           transcludeScope: scope,
+          transcludeStylePrefix: usePrefix,
+          transcludeScreenName: ctx.screenName,
         })
         this._renderNodes(target.c, parentEl, useScope, subCtx)
         return
       }
       case "transclude":
         if (ctx.transclude) {
-          this._renderNodes(ctx.transclude, parentEl, ctx.transcludeScope || scope, ctx)
+          const tCtx = Object.assign({}, ctx, {
+            stylePrefix: ctx.transcludeStylePrefix ?? null,
+            screenName: ctx.transcludeScreenName || ctx.screenName,
+          })
+          this._renderNodes(ctx.transclude, parentEl, ctx.transcludeScope || scope, tCtx)
         }
         return
       case "disp":
@@ -1226,11 +1374,11 @@ export class ScreenUI {
           this._applyPlacement(img, kw, ctx.layout)
           parentEl.appendChild(img)
         } else if (src && Object.prototype.hasOwnProperty.call(src, "__screenshot__")) {
+          // Empty FileScreenshot(slot) is transparent Null(384,216) so slot_idle_background.png shows through!
           const ph = document.createElement("div")
           ph.style.width = "384px"
           ph.style.height = "216px"
-          ph.style.background = "rgba(0,0,0,0.45)"
-          ph.style.border = "1px solid rgba(255,255,255,0.12)"
+          ph.style.background = "transparent"
           this._applyPlacement(ph, kw, ctx.layout)
           parentEl.appendChild(ph)
         }
@@ -1456,7 +1604,7 @@ export class ScreenUI {
       inner.style.whiteSpace = "pre-wrap"
       this._applyTextStyle(inner, txtSt)
       const textVal = kw.substitute === false ? String(raw) : this._interpolate(raw, scope)
-      renderRichText(inner, textVal, { resolveFont: (f) => this._fontFamilyFor(f) })
+      renderRichText(inner, textVal, { resolveFont: (f) => this._fontFamilyFor(f), resolveStyle: (sn) => this._resolveStyle(sn) })
       box.appendChild(inner)
       parentEl.appendChild(box)
       return
@@ -1494,9 +1642,11 @@ export class ScreenUI {
       const st = this._resolveStyle(styleName, kw.style || ctx.sayState?.whatStyle ? null : stylePrefix, extra)
       el.style.whiteSpace = st.xsize == null && st.xmaximum == null && !String(raw).includes("\n") && ctx.layout === "screen" ? "nowrap" : "pre-wrap"
       this._applyTextStyle(el, st)
+      // Inside a Button (like slot_button -> slot_time_text), honor idle_color (#aaaaaa) like Ren'Py!
+      if (ctx.inButton && st.idle_color) el.style.color = st.idle_color
       this._applyPlacement(el, st, ctx.layout)
       const textVal = kw.substitute === false ? String(raw) : this._interpolate(raw, scope)
-      renderRichText(el, textVal, { resolveFont: (f) => this._fontFamilyFor(f) })
+      renderRichText(el, textVal, { resolveFont: (f) => this._fontFamilyFor(f), resolveStyle: (sn) => this._resolveStyle(sn) })
       parentEl.appendChild(el)
       return
     }
@@ -1566,6 +1716,7 @@ export class ScreenUI {
         e.stopPropagation()
         this._runAction(kw.action)
       })
+      // Also render rich text inside textbutton with resolveStyle so `{=amatic}` works on buttons too
       parentEl.appendChild(btn)
       return
     }
@@ -1630,7 +1781,7 @@ export class ScreenUI {
         e.stopPropagation()
         this._runAction(kw.action)
       })
-      this._renderNodes(node.c, btn, scope, Object.assign({}, ctx, { stylePrefix, layout: "vbox" }))
+      this._renderNodes(node.c, btn, scope, Object.assign({}, ctx, { stylePrefix, layout: "vbox", inButton: true }))
       parentEl.appendChild(btn)
       return
     }
@@ -1685,11 +1836,11 @@ export class ScreenUI {
     layer.style.width = V_W + "px"
     layer.style.height = V_H + "px"
     layer.style.pointerEvents = sc.modal?.[1] ? "auto" : "none"
-    const scope = Object.assign({}, extraScope)
+    const scope = Object.assign({}, extraScope, this.screenVars.get(screenName) || {})
     for (const [pname, defExpr] of sc.params || []) {
       if (!(pname in scope)) scope[pname] = defExpr ? this._eval(defExpr, scope) : null
     }
-    const stylePrefix = sc.kw?.style_prefix ? this._eval(sc.kw.style_prefix, scope) : null
+    const stylePrefix = sc.kw?.style_prefix ? this._eval(sc.kw.style_prefix, scope) : (this.ui.styles?.[`${screenName}_label`] || this.ui.styles?.[`${screenName}_button`] ? screenName : null)
     const ctx = Object.assign({ screenName, stylePrefix, layout: "screen" }, extraCtx)
     this._renderNodes(sc.c, layer, scope, ctx)
     this.root.appendChild(layer)
@@ -1725,7 +1876,19 @@ export class ScreenUI {
         this._mountScreen("choice", { items, hovered_choice: this.hoveredChoiceIdx })
       }
 
-      // 3. Overlay title text (`show text "..."`) when active
+      // 3. Non-modal active screens shown via `show screen` / `renpy.show_screen` (e.g. credits_1..10, song)
+      for (const [sname, skw] of this.engine.activeScreens.entries()) {
+        if (this.ui.screens?.[sname]) {
+          this._mountScreen(sname, skw || {})
+        }
+      }
+
+      // 4. `call screen <name>` active screen (e.g. `ending`, `language_select`)
+      if (cur?.type === "call_screen" && cur.screen && this.ui.screens?.[cur.screen]) {
+        this._mountScreen(cur.screen)
+      }
+
+      // 5. Overlay title text (`show text "..."`) when active
       if (this.engine.overlayText) {
         const ov = document.createElement("div")
         ov.style.position = "absolute"
@@ -1739,13 +1902,17 @@ export class ScreenUI {
         this._applyTextStyle(ov, st)
         renderRichText(ov, this.engine.localizeStr(this.engine.activeChunkId, this.engine.overlayText), {
           resolveFont: (f) => this._fontFamilyFor(f),
+          resolveStyle: (sn) => this._resolveStyle(sn),
         })
         this.root.appendChild(ov)
       }
 
-      // 4. Render native `screen quick_menu` (top-left hand-drawn icon buttons!)
-      this._mountScreen("quick_menu")
+      // 6. Render native `screen quick_menu` (top-left hand-drawn icon buttons!)
+      if (cur?.type !== "call_screen") this._mountScreen("quick_menu")
     }
+
+    // Sync custom game cursor (`config.mouse[default_mouse]`)
+    this._syncCursor()
 
     // 5. Render native `screen confirm` modal when open
     if (this.confirmModal) {

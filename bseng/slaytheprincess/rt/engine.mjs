@@ -2,6 +2,7 @@
 // `extend` dialogue appending, Character what_color/outlines, `show text` title cards,
 // looping ATL transforms + distortion_perlin boil, mobile-art selection, and full host syscalls).
 import { VM } from "./vm.mjs"
+import { evalAtlBlock } from "./atl.mjs"
 
 export function stringifySnap(obj) {
   return JSON.stringify(obj, (_, v) => (v instanceof Set ? { __bsSet: [...v] } : v))
@@ -19,22 +20,24 @@ export function stripTags(s) {
     .replace(/\\"/g, '"')
 }
 
-// Safe DOM builder for Ren'Py rich text tags: {i}, {b}, {color=#...}, {size=N}, {font=...}
-export function renderRichText(container, rawText, { resolveFont } = {}) {
+// Safe DOM builder for Ren'Py rich text tags: {i}, {b}, {u}, {s}, {color=#...}, {size=N}, {font=...}, {=style}, {a=url}
+export function renderRichText(container, rawText, { resolveFont, resolveStyle } = {}) {
   container.textContent = ""
   const s = String(rawText || "")
     .replace(/\[\[/g, "[")
     .replace(/\\n/g, "\n")
     .replace(/\\"/g, '"')
   const stack = [container]
-  const rx = /\{(\/?)(i|b|u|s|color|size|font|outlinecolor|alpha|cps|w|p|nw|fast)(?:=([^}]*))?\}/g
+  const rx = /\{(\/?)(=|i|b|u|s|a|color|size|font|outlinecolor|alpha|cps|w|p|nw|fast)(?:=([^}]*))?\}/g
+  // Also handle `{=stylename}` and `{/=stylename}` where `=` is immediately followed by name without second `=`
+  const norm = s.replace(/\{(\/?)=([a-zA-Z0-9_]+)\}/g, "{$1==$2}")
   let last = 0
   let m
   const appendText = (txt) => {
     if (txt) stack[stack.length - 1].appendChild(document.createTextNode(txt))
   }
-  while ((m = rx.exec(s))) {
-    appendText(s.slice(last, m.index))
+  while ((m = rx.exec(norm))) {
+    appendText(norm.slice(last, m.index))
     last = rx.lastIndex
     const [, close, tag, val] = m
     if (tag === "w" || tag === "p" || tag === "nw" || tag === "fast" || tag === "outlinecolor" || tag === "cps") continue
@@ -46,9 +49,26 @@ export function renderRichText(container, rawText, { resolveFont } = {}) {
       else if (tag === "b") el = document.createElement("strong")
       else if (tag === "u") el = document.createElement("u")
       else if (tag === "s") el = document.createElement("s")
-      else {
+      else if (tag === "a" && val && /^https?:\/\//i.test(val)) {
+        el = document.createElement("a")
+        el.href = val
+        el.target = "_blank"
+        el.rel = "noopener"
+        el.style.color = "inherit"
+        el.style.textDecoration = "underline"
+        el.style.pointerEvents = "auto"
+      } else {
         el = document.createElement("span")
-        if (tag === "color" && val) {
+        if (tag === "=" && val && resolveStyle) {
+          const st = resolveStyle(val)
+          if (st) {
+            if (st.font && resolveFont) el.style.fontFamily = resolveFont(st.font)
+            if (st.size) el.style.fontSize = st.size + "px"
+            if (st.color) el.style.color = st.color
+            if (st.italic) el.style.fontStyle = "italic"
+            if (st.bold) el.style.fontWeight = "700"
+          }
+        } else if (tag === "color" && val) {
           const hex = val.startsWith("#") ? val : "#" + val
           if (/^#[0-9a-fA-F]{3,8}$/.test(hex)) el.style.color = hex
         } else if (tag === "size" && val) {
@@ -71,7 +91,7 @@ export function renderRichText(container, rawText, { resolveFont } = {}) {
       stack.push(el)
     }
   }
-  appendText(s.slice(last))
+  appendText(norm.slice(last))
 }
 
 function truth(v) {
@@ -124,6 +144,8 @@ export class BSEngine {
     this.backdropOverride = null // Optional drawList items when main_menu or modal screen is active
     this.ruUiStrings = null
     this.inMainMenu = false
+    this.activeScreens = new Map() // non-modal screens shown via `show screen` / `renpy.show_screen` (e.g. credits_1..10)
+    this._openingWarmed = false
 
     this.chunks = new Map()
     this.chunkPromises = new Map()
@@ -132,6 +154,7 @@ export class BSEngine {
     this.activeChunkId = null
 
     this.layers = new Map(this.layerOrder.map((l) => [l, []]))
+    this.activeScreens.clear()
     this.overlayText = null
     this.current = null
     this.lastSay = null // for `extend` speaker appending and keeping `screen say` under `screen choice`
@@ -198,7 +221,8 @@ export class BSEngine {
         const tag = String(name || "").split(" ")[0]
         return list.some((it) => it.tag === tag || it.name === name)
       },
-      "renpy.has_screen": () => false,
+      "renpy.has_screen": ([name]) => !!self.ui?.screens?.[name],
+      "renpy.get_screen": ([name]) => self.activeScreens.has(name),
       "renpy.activity_available": () => false,
       "renpy.activity_resume": () => null,
       "renpy.activity_end": () => null,
@@ -210,10 +234,12 @@ export class BSEngine {
       "renpy.start_predict": () => null,
       "renpy.stop_predict": () => null,
       "renpy.show_screen": ([name], kw) => {
+        if (name && name !== "keymap_screen") self.activeScreens.set(name, kw || {})
         self.onScreen("show", name, kw)
         return null
       },
       "renpy.hide_screen": ([name]) => {
+        if (name) self.activeScreens.delete(name)
         self.onScreen("hide", name, {})
         return null
       },
@@ -403,6 +429,7 @@ export class BSEngine {
     this.inMainMenu = false
     this.backdropOverride = null
     this.layers = new Map(this.layerOrder.map((l) => [l, []]))
+    this.activeScreens.clear()
     this.overlayText = null
     this.current = null
     this.lastSay = null
@@ -432,8 +459,28 @@ export class BSEngine {
     return this.start(label || this.boot.entry || "start")
   }
 
+  async warmOpening() {
+    if (this._openingWarmed || !this.stage) return
+    this._openingWarmed = true
+    const op = this.boot.openingPredict
+    if (!op) return
+    try {
+      const ch = await this.ensureChunk(op.chunk)
+      if (!ch) return
+      for (const imgName of op.i || []) {
+        const res = this._resolveImage(imgName, 0, ch)
+        if (res?.kind === "image" && res.coord) this.stage.preload(res.coord, 1)
+      }
+      for (const af of op.a || []) {
+        const coord = this._findAsset(af, ch)
+        if (coord) this.audio?.preload(coord)
+      }
+    } catch {}
+  }
+
   enterMainMenu() {
     this.inMainMenu = true
+    this.activeScreens.clear()
     this.audio?.stopAll()
     const mm = this.ui?.config?.main_menu_music
     if (mm) {
@@ -441,6 +488,8 @@ export class BSEngine {
       if (coord) this.audio?.play("music", [coord], { loop: true, fadein: 0.4 })
     }
     this.onState(null)
+    // Pre-warm opening chapter assets in background while player is on Main Menu!
+    setTimeout(() => this.warmOpening(), 120)
   }
 
   async start(label = null) {
@@ -502,14 +551,25 @@ export class BSEngine {
 
       const vop = chunk.vops[String(pc)]
       if (vop) {
-        if (vop.op === "pause" && this.stage && sawOverlayOrVisual && vop.dur >= 0.45) {
+        if (vop.op === "call_screen" && this.stage) {
           s.pc = next
-          this.current = { type: "pause", pc, chunk: cid, dur: Math.min(vop.dur, 3.0) }
+          this.current = { type: "call_screen", pc, chunk: cid, screen: vop.screen }
           this.onState(this.current)
           return this.current
         }
+        if (vop.op === "pause" && this.stage) {
+          const hasVisual = sawOverlayOrVisual || this.activeScreens.size > 0 || !!this.overlayText
+          if (hasVisual && (vop.dur === null || vop.dur >= 0.4)) {
+            s.pc = next
+            this.current = { type: "pause", pc, chunk: cid, dur: vop.dur === null ? null : Math.min(vop.dur, 12.0) }
+            this.onState(this.current)
+            return this.current
+          }
+        }
         this._applyVisualOp(vop, chunk)
-        if (vop.op === "show_text" || vop.op === "scene" || vop.op === "show") sawOverlayOrVisual = true
+        if (vop.op === "show_text" || vop.op === "scene" || vop.op === "show" || vop.op === "show_screen") {
+          sawOverlayOrVisual = true
+        }
       }
       const aop = chunk.audio[String(pc)]
       if (aop) this._applyAudioOp(aop, chunk)
@@ -580,7 +640,7 @@ export class BSEngine {
         this.lastSay = this.current
         this.backlog.push({ pc, who: hideWho ? "" : whoName, color: whatColor, rawWhat })
         if (this.backlog.length > 200) this.backlog.shift()
-        this._prefetchLookahead(next, chunk)
+        this._runPredict(pc, next, chunk)
         this.onState(this.current)
         return this.current
       }
@@ -602,6 +662,7 @@ export class BSEngine {
               raw: captions[String(slot)] || `Choice ${slot}`,
             })),
           }
+          this._runPredict(pc, next, chunk)
           this.onState(this.current)
           return this.current
         }
@@ -653,16 +714,39 @@ export class BSEngine {
     throw new Error("Step limit exceeded")
   }
 
+  _runPredict(pc, nextPc, chunk) {
+    if (!this.stage && !this.audio) return
+    const pred = chunk.predict?.[String(pc)]
+    if (pred) {
+      for (const imgName of pred.i || []) {
+        const res = this._resolveImage(imgName, 0, chunk)
+        if (res?.kind === "image" && res.coord) this.stage?.preload(res.coord, 1)
+      }
+      for (const af of pred.a || []) {
+        const coord = this._findAsset(af, chunk)
+        if (coord) this.audio?.preload(coord)
+      }
+      for (const dstCid of pred.c || []) {
+        if (!this.chunks.has(dstCid) && !this.chunkPromises.has(dstCid)) {
+          this.stats.chunkPrefetches++
+          this.ensureChunk(dstCid).catch(() => {})
+          if (this.lang === "ru") this.ensureRuChunk(dstCid).catch(() => {})
+        }
+      }
+    }
+    this._prefetchLookahead(nextPc, chunk)
+  }
+
   _prefetchLookahead(startPc, chunk) {
     if (!this.stage && !this.audio) return
     let pc = startPc
-    for (let i = 0; i < 8 && pc >= 0; i++) {
+    for (let i = 0; i < 10 && pc >= 0; i++) {
       const ins = chunk.code[String(pc)]
       if (!ins) break
       const vop = chunk.vops[String(pc)]
       if (vop && (vop.op === "scene" || vop.op === "show") && vop.name?.length) {
         const res = this._resolveImage(vop.name.join(" "), 0, chunk)
-        if (res?.kind === "image" && res.coord) this.stage?.preload(res.coord)
+        if (res?.kind === "image" && res.coord) this.stage?.preload(res.coord, 1)
       }
       const aop = chunk.audio[String(pc)]
       if (aop && aop.op === "voice" && aop.file) {
@@ -675,7 +759,22 @@ export class BSEngine {
     }
   }
 
+  async finishCallScreen(retVal = null) {
+    this.vm.write("_return", retVal)
+    return this.step()
+  }
+
   _applyVisualOp(vop, chunk) {
+    if (vop.op === "show_screen") {
+      if (vop.screen && vop.screen !== "keymap_screen") this.activeScreens.set(vop.screen, {})
+      this.onScreen("show", vop.screen, {})
+      return
+    }
+    if (vop.op === "hide_screen") {
+      if (vop.screen) this.activeScreens.delete(vop.screen)
+      this.onScreen("hide", vop.screen, {})
+      return
+    }
     if (vop.op === "call_screen") {
       this.onScreen("call", vop.screen, {})
       return
@@ -701,14 +800,12 @@ export class BSEngine {
         this.overlayText = null
         this.onOverlayText(null)
       }
-      this.stage?.capturePrevForTransition()
       list.length = 0
       if (vop.name && vop.name.length) {
         const full = vop.name.join(" ")
         list.push(this._makeLayerItem(vop.tag || vop.name[0], full, vop.at || [], vop.zorder ?? 0, chunk.id, vop.atl))
       }
     } else if (vop.op === "show") {
-      this.stage?.capturePrevForTransition()
       const full = (vop.name || []).join(" ")
       const tag = vop.tag || (vop.name && vop.name[0])
       const idx = list.findIndex((it) => it.tag === tag)
@@ -718,12 +815,15 @@ export class BSEngine {
       else list.push(item)
       list.sort((a, b) => (a.zorder || 0) - (b.zorder || 0))
     } else if (vop.op === "hide") {
-      this.stage?.capturePrevForTransition()
       const tag = vop.tag || (vop.name && vop.name[0])
       const idx = list.findIndex((it) => it.tag === tag)
       if (idx >= 0) list.splice(idx, 1)
     } else if (vop.op === "with" && vop.tr) {
-      this.stage?.startTransition(vop.tr)
+      let maskCoord = null
+      if (vop.tr.kind === "imagedissolve" && vop.tr.img) {
+        maskCoord = this._findAsset(vop.tr.img, chunk) || this.findUiAsset(vop.tr.img)
+      }
+      this.stage?.startTransition(vop.tr, maskCoord)
     }
   }
 
@@ -858,10 +958,22 @@ export class BSEngine {
       }
       const sh = this._applyShaderTransform(nm, props, uniforms)
       if (sh) shader = sh
-      const tf = this.boot.transforms?.[nm]
-      if (tf?.ops) this._applyAtlOps(tf.ops, elapsedMs, props)
+      const uiSteps = this.ui?.transforms?.[nm]?.steps
+      if (uiSteps) {
+        const sh2 = evalAtlBlock(uiSteps, elapsedMs, props, uniforms)
+        if (sh2) shader = sh2
+      } else {
+        const tf = this.boot.transforms?.[nm]
+        if (tf?.ops) {
+          const sh2 = evalAtlBlock(tf.ops, elapsedMs, props, uniforms)
+          if (sh2) shader = sh2
+        }
+      }
     }
-    if (inlineAtl) this._applyAtlOps(inlineAtl, elapsedMs, props)
+    if (inlineAtl) {
+      const sh3 = evalAtlBlock(inlineAtl, elapsedMs, props, uniforms)
+      if (sh3) shader = sh3
+    }
     return { props, shader, uniforms }
   }
 
@@ -1026,6 +1138,7 @@ export class BSEngine {
         })),
       ]),
       overlayText: this.overlayText,
+      activeScreens: [...this.activeScreens.entries()],
       audio: this.audio?.snapshot() || {},
       current: this.current ? structuredClone(this.current) : null,
       lastSay: this.lastSay ? structuredClone(this.lastSay) : null,
@@ -1051,6 +1164,7 @@ export class BSEngine {
       )
     }
     this.overlayText = snap.overlayText || null
+    this.activeScreens = new Map(snap.activeScreens || [])
     this.onOverlayText(this.overlayText ? this.localizeStr(this.activeChunkId, this.overlayText) : null)
     this.audio?.restore(snap.audio)
     this.current = snap.current ? structuredClone(snap.current) : null

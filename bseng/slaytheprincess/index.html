@@ -145,13 +145,13 @@ import { AudioMixer } from "./rt/audio.mjs"
 import { BSEngine, stringifySnap, parseSnap } from "./rt/engine.mjs"
 import { ScreenUI } from "./rt/screen_ui.mjs"
 
-const BUILD = "bseng-stp-a2"
+const BUILD = "bseng-stp-a3"
 const t0 = performance.now()
 const marks = (window.bsMarks = {})
 const mark = (k) => { marks[k] = +(performance.now() - t0).toFixed(1) }
 const q = new URLSearchParams(location.search)
-const QR_KEY = "bseng-stp-qr-v2"
-const CACHE_NAME = "bseng-stp-a2"
+const QR_KEY = "bseng-stp-qr-v3"
+const CACHE_NAME = "bseng-stp-a3"
 
 const HF_ROOT = getHfBase()
 const BSENG_HF = new URL("bseng/slaytheprincess/", HF_ROOT).href
@@ -332,8 +332,8 @@ const eng = new BSEngine({
   fetchRuChunk: (cid) => fetchGzJson(`chunks/ru/${cid}.json.gz`),
   onState: (st) => {
     clearTimers()
-    if (st?.type === "pause") {
-      pauseTimer = setTimeout(() => eng.step(), Math.round((st.dur || 1.2) * 1000))
+    if (st?.type === "pause" && typeof st.dur === "number") {
+      pauseTimer = setTimeout(() => eng.step(), Math.round(st.dur * 1000))
     } else if (st?.type === "say" && st.nw) {
       nwTimer = setTimeout(() => eng.step(), 350)
     }
@@ -344,15 +344,8 @@ const eng = new BSEngine({
   onOverlayText: () => {
     screenUI?.render()
   },
-  onScreen: (op, name) => {
-    if (op === "show" || op === "call") {
-      if (name && ui.screens?.[name] && name !== "keymap_screen") screenUI?.openScreen(name)
-    } else if (op === "hide") {
-      if (name && screenUI) {
-        const idx = screenUI.menuStack.indexOf(name)
-        if (idx >= 0) { screenUI.menuStack.splice(idx, 1); screenUI.render() }
-      }
-    }
+  onScreen: () => {
+    screenUI?.render()
   },
 })
 
@@ -361,6 +354,8 @@ screenUI = new ScreenUI({
   engine: eng,
   ui,
   fetchAsset,
+  localBootUrl: LOCAL_BOOT,
+  cursorTarget: wrapEl,
   onActionHook: (fn, args) => {
     audio.unlock()
     if (fn === "Start") clearQuickResume()
