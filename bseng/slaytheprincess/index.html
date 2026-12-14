@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#050507">
+<title>Slay the Princess — bs_engine α</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://huggingface.co" crossorigin>
+<link rel="preconnect" href="https://us.aws.cdn.hf.co" crossorigin>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;width:100%;background:#040406;color:#efe8dc;font-family:Georgia,"Palatino Linotype","Book Antiqua",Palatino,serif;overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+  #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#040406}
+  #wrap{position:relative;width:min(100dvw,calc(100dvh*16/9));height:min(100dvh,calc(100dvw*9/16));background:#000;box-shadow:0 0 80px rgba(0,0,0,.95);overflow:hidden}
+  canvas{width:100%;height:100%;display:block}
+  #boot-bar{position:absolute;left:0;right:0;bottom:0;height:3px;z-index:50;pointer-events:none;background:rgba(255,255,255,.06)}
+  #boot-fill{height:100%;width:18%;background:#d8b888;transition:width .18s ease}
+  #boot-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font:14px/1.4 system-ui,-apple-system,sans-serif;color:#a89f94;letter-spacing:.04em;z-index:45;pointer-events:none}
+  #top-left{position:absolute;top:max(8px,env(safe-area-inset-top));left:max(8px,env(safe-area-inset-left));z-index:30;display:flex;gap:6px;align-items:center}
+  #top-bar{position:absolute;top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));z-index:30;display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+  .tb{background:rgba(10,8,12,.72);color:#e6dcd0;border:1px solid rgba(255,255,255,.18);border-radius:7px;padding:6px 9px;min-height:32px;font:600 12px/1 system-ui,-apple-system,sans-serif;cursor:pointer;opacity:.72;transition:opacity .15s,border-color .15s;text-decoration:none;display:inline-flex;align-items:center;gap:4px;-webkit-tap-highlight-color:transparent}
+  .tb:hover,.tb:active,.tb.on{opacity:1;border-color:#d8b888;color:#fff}
+  .alpha-pill{background:rgba(216,184,136,.16);color:#e7c998;border:1px solid rgba(216,184,136,.35);border-radius:999px;padding:3px 8px;font:700 11px/1 system-ui,-apple-system,sans-serif;letter-spacing:.03em;pointer-events:none}
+  #hud{position:absolute;top:calc(max(8px,env(safe-area-inset-top)) + 38px);right:max(8px,env(safe-area-inset-right));z-index:42;width:min(400px,calc(100% - 16px));max-height:calc(100% - 56px);overflow:auto;padding:12px;border-radius:8px;background:rgba(9,7,11,.95);border:1px solid rgba(216,184,136,.38);font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#dcd5c9;white-space:pre-wrap;display:none;user-select:text;-webkit-user-select:text}
+  #hud .row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  #hud button{background:#1b1720;color:#eee;border:1px solid rgba(216,184,136,.42);border-radius:5px;padding:6px 10px;font:600 11px system-ui,sans-serif;cursor:pointer}
+  #hud button:hover{background:#2c222e}
+  #overlay-text{position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:8% 12%;background:rgba(0,0,0,.38);z-index:11;font:clamp(18px,2.5vw,30px)/1.45 Georgia,serif;color:#e6e0d6;text-shadow:0 2px 12px #000;white-space:pre-wrap;cursor:pointer}
+  #textbox{position:absolute;left:3.5%;right:3.5%;bottom:3.2%;min-height:19.5%;padding:clamp(10px,1.8vw,20px) clamp(14px,2.4vw,28px);background:linear-gradient(180deg,rgba(9,8,11,.84),rgba(4,3,6,.95));border:1px solid rgba(235,222,200,.26);border-radius:4px;cursor:pointer;z-index:14;display:none}
+  #who{font:700 clamp(14px,1.7vw,20px)/1.2 Georgia,serif;margin-bottom:5px;letter-spacing:.03em;min-height:1px}
+  #what{font:clamp(15px,1.95vw,23px)/1.44 Georgia,serif;color:#f3ede2;white-space:pre-wrap}
+  #menu{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:clamp(5px,.8vh,9px);padding:46px 8% 20px;background:rgba(5,4,7,.56);z-index:15;overflow-y:auto}
+  #menu button{width:100%;max-width:780px;text-align:left;padding:clamp(8px,1.1vh,12px) clamp(12px,1.8vw,20px);background:rgba(13,11,16,.91);color:#f0e8dc;border:1px solid rgba(235,222,200,.3);border-radius:3px;font:clamp(13px,1.55vw,18px)/1.32 Georgia,serif;cursor:pointer;transition:background .12s,border-color .12s}
+  #menu button:hover,#menu button:active{background:rgba(62,20,28,.94);border-color:#e2c290;color:#fff}
+  .modal{position:absolute;inset:0;z-index:35;background:rgba(6,5,8,.94);display:none;flex-direction:column;padding:18px 24px;overflow:auto}
+  .modal h2{margin:0 0 12px;font:600 20px Georgia,serif;color:#e8d8be;display:flex;justify-content:space-between;align-items:center}
+  .modal .close{background:none;border:1px solid rgba(255,255,255,.25);color:#ddd;border-radius:6px;padding:5px 12px;font:13px system-ui;cursor:pointer}
+  .slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+  .slot{background:#121016;border:1px solid rgba(235,222,200,.24);border-radius:6px;padding:9px;display:flex;flex-direction:column;gap:6px;font:12px system-ui}
+  .slot img{width:100%;aspect-ratio:16/9;object-fit:cover;background:#070709;border-radius:3px}
+  .slot .btns{display:flex;gap:6px}
+  .slot button{flex:1;padding:6px;border-radius:4px;border:1px solid rgba(235,222,200,.3);background:#1c1822;color:#eee;cursor:pointer;font:600 12px system-ui}
+  .slot button:hover{border-color:#e2c290;background:#2f1d24}
+  #backlog-list{display:flex;flex-direction:column;gap:10px;font:15px/1.45 Georgia,serif}
+  #backlog-list .entry{border-bottom:1px solid rgba(255,255,255,.08);padding-bottom:8px}
+  #backlog-list .w{font-weight:700;font-size:13px;margin-bottom:2px}
+  #rotate-hint{position:fixed;inset:0;z-index:60;background:rgba(5,4,7,.92);display:none;align-items:center;justify-content:center;flex-direction:column;gap:12px;text-align:center;padding:24px;font:500 16px/1.5 system-ui,-apple-system,sans-serif;color:#ddd}
+  #rotate-hint button{background:#241c24;color:#f0e6d8;border:1px solid rgba(216,184,136,.45);border-radius:8px;padding:8px 16px;font:600 14px system-ui;cursor:pointer}
+  @media (pointer:coarse) and (orientation:portrait) {
+    body:not(.allow-portrait) #rotate-hint{display:flex}
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="wrap">
+    <canvas id="c" width="1920" height="1080"></canvas>
+    <div id="boot-msg">bs_engine α · loading…</div>
+    <div id="boot-bar"><div id="boot-fill"></div></div>
+    <div id="top-left">
+      <a class="tb" href="../../" title="Branchstate">←</a>
+      <span class="alpha-pill">bs_engine α</span>
+    </div>
+    <div id="top-bar">
+      <button class="tb" id="btn-back" type="button" title="Rollback">↶</button>
+      <button class="tb" id="btn-log" type="button" title="Backlog (H)">Log</button>
+      <button class="tb" id="btn-save" type="button" title="Save / Load">Save</button>
+      <button class="tb" id="btn-skip" type="button" title="Skip (Tab)">Skip</button>
+      <button class="tb" id="btn-lang" type="button" title="EN / RU">EN</button>
+      <button class="tb" id="btn-fs" type="button" title="Fullscreen">⛶</button>
+      <button class="tb" id="btn-hud" type="button" title="Диагностика (F12 / \)">ⓘ</button>
+    </div>
+    <aside id="hud"><div id="hud-pre"></div><div class="row"><button id="hud-copy">Copy JSON</button><button id="hud-fresh">Fresh start</button><button id="hud-close">Close</button></div></aside>
+    <div id="overlay-text"></div>
+    <div id="menu"></div>
+    <div id="textbox">
+      <div id="who"></div>
+      <div id="what"></div>
+    </div>
+    <div id="modal-save" class="modal">
+      <h2>Saves <button class="close" data-close="modal-save">Close</button></h2>
+      <div class="slots" id="save-grid"></div>
+    </div>
+    <div id="modal-log" class="modal">
+      <h2>Backlog <button class="close" data-close="modal-log">Close</button></h2>
+      <div id="backlog-list"></div>
+    </div>
+  </div>
+</div>
+<div id="rotate-hint">
+  <div style="font-size:32px">📱↻</div>
+  <div>Поверните телефон горизонтально для лучшего вида<br><span style="color:#999;font-size:13px">Rotate to landscape for best experience</span></div>
+  <button id="btn-portrait-ok" type="button">Играть так · Continue anyway</button>
+</div>
+<script type="module">
+import { getHfBase, hfFetch, hfFetchRange } from "../../lib/hf-transport.js"
+import { GLStage } from "./rt/gl_stage.mjs"
+import { AudioMixer } from "./rt/audio.mjs"
+import { BSEngine, renderRichText, stringifySnap, parseSnap } from "./rt/engine.mjs"
+
+const BUILD = "bseng-stp-a1"
+const t0 = performance.now()
+const marks = (window.bsMarks = {})
+const mark = (k) => { marks[k] = +(performance.now() - t0).toFixed(1) }
+const q = new URLSearchParams(location.search)
+const QR_KEY = "bseng-stp-qr-v1"
+const CACHE_NAME = "bseng-stp-a1"
+
+const HF_ROOT = getHfBase()
+const BSENG_HF = new URL("bseng/slaytheprincess/", HF_ROOT).href
+const MEDIA_HF = new URL("slaytheprincess/packs/objects/", HF_ROOT).href
+const LOCAL_BOOT = new URL("./boot/", location.href).href
+const preferEdge = q.get("boot") === "edge"
+const useMobileArt =
+  q.get("art") === "mobile" ||
+  (q.get("art") !== "desktop" &&
+    navigator.maxTouchPoints > 0 &&
+    Math.min(screen.width || innerWidth, screen.height || innerHeight) <= 900)
+
+const netStats = { chunkReq: 0, chunkHits: 0, rangeReq: 0, rangeHits: 0, bytes: 0, errors: [], bootOrigin: null }
+const cacheP = self.caches ? caches.open(CACHE_NAME).catch(() => null) : Promise.resolve(null)
+
+async function gunzipBody(body) {
+  const ds = new DecompressionStream("gzip")
+  return new Response(body.pipeThrough(ds)).arrayBuffer()
+}
+
+async function fetchGzJson(relPath, localFallbackUrl = null) {
+  const hfUrl = new URL(relPath, BSENG_HF).href
+  const cache = await cacheP
+  if (cache) {
+    const hit = await cache.match(hfUrl).catch(() => null)
+    if (hit) {
+      netStats.chunkHits++
+      if (!netStats.bootOrigin && localFallbackUrl) netStats.bootOrigin = "cache"
+      return hit.json()
+    }
+  }
+  const sources = localFallbackUrl
+    ? preferEdge
+      ? [[localFallbackUrl, "edge"], [hfUrl, "hf"]]
+      : [[hfUrl, "hf"], [localFallbackUrl, "edge"]]
+    : [[hfUrl, "hf"]]
+
+  let lastErr
+  for (const [url, origin] of sources) {
+    try {
+      netStats.chunkReq++
+      const res = await hfFetch(url, { watchdog: { stallMs: 4500, graceMs: 3500, minBps: 32768 } })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const rawBytes = await gunzipBody(res.body)
+      netStats.bytes += rawBytes.byteLength
+      const text = new TextDecoder().decode(rawBytes)
+      const data = JSON.parse(text)
+      if (!netStats.bootOrigin && localFallbackUrl) netStats.bootOrigin = origin
+      if (cache) cache.put(hfUrl, new Response(text, { headers: { "Content-Type": "application/json" } })).catch(() => {})
+      return data
+    } catch (e) {
+      lastErr = e
+      netStats.errors.push(`${origin} ${relPath}: ${e.message || e}`)
+    }
+  }
+  throw lastErr
+}
+
+// Range-fetch media directly from existing slaytheprincess/packs/objects/*.bin on HF (or ?hf= local mirror)
+const inflightRange = new Map()
+async function fetchMediaRange(packs, coord) {
+  const [pid, off, len, mime] = coord
+  const packName = packs[pid]
+  const key = `${MEDIA_HF}${packName}?r=${off}-${len}`
+  if (inflightRange.has(key)) return inflightRange.get(key)
+  const p = (async () => {
+    const cache = await cacheP
+    if (cache) {
+      const hit = await cache.match(key).catch(() => null)
+      if (hit) {
+        netStats.rangeHits++
+        return hit.blob()
+      }
+    }
+    netStats.rangeReq++
+    const res = await hfFetchRange(MEDIA_HF + packName, off, off + len - 1)
+    const buf = await res.arrayBuffer()
+    netStats.bytes += buf.byteLength
+    const blob = new Blob([buf], { type: mime || "application/octet-stream" })
+    if (cache && len <= 4 << 20) {
+      cache.put(key, new Response(buf, { headers: { "Content-Type": mime || "application/octet-stream" } })).catch(() => {})
+    }
+    return blob
+  })().finally(() => inflightRange.delete(key))
+  inflightRange.set(key, p)
+  return p
+}
+
+async function wantResume() {
+  const fresh = q.has("fresh")
+  if (fresh) {
+    q.delete("fresh")
+    try { history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q : "")) } catch {}
+  }
+  const sw = navigator.serviceWorker
+  if (!sw) return !fresh
+  const controlled = !!sw.controller
+  try {
+    const reg = await sw.getRegistration(location.href)
+    sw.register("./qr-sw.js", { updateViaCache: "none" }).catch(() => {})
+    return !fresh && (controlled || !(reg && reg.active))
+  } catch {
+    return !fresh
+  }
+}
+
+const bootFill = document.getElementById("boot-fill")
+const bootMsg = document.getElementById("boot-msg")
+const bootBar = document.getElementById("boot-bar")
+
+// Pre-warm HF signed redirect tickets for the first art & audio packs in parallel with boot!
+hfFetchRange(MEDIA_HF + (useMobileArt ? "mobile-art-01.bin" : "original-00.bin"), 0, 0).catch(() => {})
+hfFetchRange(MEDIA_HF + "audio-01.bin", 0, 0).catch(() => {})
+
+const initialLabel = q.get("label") || null
+const [boot, ch1Pre, resumeOk] = await Promise.all([
+  fetchGzJson("boot.json.gz", LOCAL_BOOT + "boot.json.gz"),
+  initialLabel ? Promise.resolve(null) : fetchGzJson("chunks/ch1_opening.json.gz", LOCAL_BOOT + "ch1_opening.json.gz"),
+  wantResume(),
+])
+bootFill.style.width = "78%"
+mark("boot-ready")
+
+const fetchAsset = (coord) => fetchMediaRange(boot.packs, coord)
+const stage = new GLStage(document.getElementById("c"), { fetchAsset })
+const audio = new AudioMixer({ fetchAsset })
+
+// Wire MouseParallax on desktop pointers
+const wrapEl = document.getElementById("wrap")
+wrapEl.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "touch") return
+  const r = wrapEl.getBoundingClientRect()
+  stage.mouseX = (e.clientX - r.left) / Math.max(1, r.width) - 0.5
+  stage.mouseY = (e.clientY - r.top) / Math.max(1, r.height) - 0.5
+})
+
+const whoEl = document.getElementById("who")
+const whatEl = document.getElementById("what")
+const boxEl = document.getElementById("textbox")
+const menuEl = document.getElementById("menu")
+const overlayEl = document.getElementById("overlay-text")
+const langBtn = document.getElementById("btn-lang")
+const hudEl = document.getElementById("hud")
+const hudPre = document.getElementById("hud-pre")
+
+let pauseTimer = 0
+let nwTimer = 0
+const clearTimers = () => { clearTimeout(pauseTimer); clearTimeout(nwTimer); pauseTimer = nwTimer = 0 }
+
+const eng = (window.bsEngine = new BSEngine({
+  boot,
+  stage,
+  audio,
+  useMobileArt,
+  lang: q.get("lang") || (navigator.language?.toLowerCase().startsWith("ru") ? "ru" : "en"),
+  fetchChunk: (cid) => (cid === "ch1_opening" && ch1Pre ? ch1Pre : fetchGzJson(`chunks/${cid}.json.gz`)),
+  fetchRuChunk: (cid) => fetchGzJson(`chunks/ru/${cid}.json.gz`),
+  onOverlayText(txt) {
+    if (!txt) {
+      overlayEl.style.display = "none"
+      overlayEl.textContent = ""
+    } else {
+      renderRichText(overlayEl, txt)
+      overlayEl.style.display = "flex"
+    }
+  },
+  onState(cur) {
+    clearTimers()
+    if (!cur) return
+    langBtn.textContent = eng.lang.toUpperCase()
+    if (cur.type === "pause") {
+      boxEl.style.display = "none"
+      menuEl.style.display = "none"
+      pauseTimer = setTimeout(() => { if (eng.current === cur) eng.step() }, Math.round(cur.dur * 1000))
+      return
+    }
+    if (cur.type === "say") {
+      menuEl.style.display = "none"
+      boxEl.style.display = "block"
+      if (cur.hideWho || !cur.who) {
+        whoEl.style.display = "none"
+        whoEl.textContent = ""
+      } else {
+        whoEl.style.display = "block"
+        whoEl.textContent = eng.localizeWho(cur.who)
+        whoEl.style.color = cur.color || "#f0e8dc"
+      }
+      whatEl.style.color = cur.whatColor || "#f3ede2"
+      whatEl.style.textShadow = cur.outline
+        ? `0 0 3px ${cur.outline}, 1px 1px 2px ${cur.outline}, -1px -1px 2px ${cur.outline}`
+        : "0 1px 3px rgba(0,0,0,.85)"
+      // Render combined `extend` parts with rich Ren'Py tags ({i}, {b}, {color})
+      const fullRaw = (cur.parts || [{ pc: cur.pc, rawWhat: cur.rawWhat }])
+        .map((p) => eng.localizeSayRaw(p.pc, p.rawWhat))
+        .join(" ")
+      renderRichText(whatEl, fullRaw)
+      if (cur.nw) {
+        nwTimer = setTimeout(() => { if (eng.current === cur) eng.step() }, 450)
+      }
+    } else if (cur.type === "menu") {
+      skipMode = false
+      skipBtn.classList.remove("on")
+      boxEl.style.display = "none"
+      menuEl.innerHTML = ""
+      for (const it of cur.items) {
+        const b = document.createElement("button")
+        renderRichText(b, eng.localizeStr(cur.chunk, it.raw))
+        b.onclick = () => eng.step(it.slot)
+        menuEl.appendChild(b)
+      }
+      menuEl.style.display = "flex"
+    } else if (cur.type === "end") {
+      boxEl.style.display = "block"
+      whoEl.style.display = "block"
+      whoEl.textContent = "bs_engine α"
+      whatEl.textContent = "Конец маршрута · End of route"
+    }
+    try { localStorage.setItem(QR_KEY, stringifySnap(eng.snapshot())) } catch {}
+    if (hudEl.style.display === "block") renderHud()
+  },
+}))
+
+function readLog() {
+  return {
+    build: BUILD,
+    art: useMobileArt ? "mobile" : "desktop",
+    bootOrigin: netStats.bootOrigin,
+    marks: { ...marks },
+    chunk: eng.activeChunkId,
+    chunksLoaded: eng.chunks.size,
+    chunksTotal: Object.keys(boot.chunkGraph).length,
+    chunkPrefetches: eng.stats.chunkPrefetches,
+    memory: {
+      wasmMB: 0,
+      gpuMB: stage.vramMB(),
+      textures: stage.texCache.size,
+      evictions: stage.stats.evictions,
+      audioPcmMB: 0,
+      jsMB: performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : null,
+    },
+    net: {
+      chunkReq: netStats.chunkReq,
+      chunkHits: netStats.chunkHits,
+      rangeReq: netStats.rangeReq,
+      rangeHits: netStats.rangeHits,
+      MB: +(netStats.bytes / 1048576).toFixed(2),
+      errors: netStats.errors.slice(-10),
+    },
+    stats: { ...eng.stats, imagesLoaded: stage.stats.imagesLoaded, imagesFailed: stage.stats.imagesFailed, voicesPlayed: audio.stats.voicesPlayed },
+    lang: eng.lang,
+    glErr: stage.gl.getError(),
+  }
+}
+window.bsReadLog = readLog
+
+function renderHud() {
+  const s = readLog()
+  const vis = [...eng.layers.values()].flat().map((x) => x.name).join(", ") || "none"
+  hudPre.textContent = [
+    `Build:   ${s.build} (${s.art}, boot=${s.bootOrigin || "…"})`,
+    `Marks:   boot ${s.marks["boot-ready"]}ms · ready ${s.marks.ready ?? "…"}ms` + (s.marks.resumed ? ` (QR ${s.marks.resumed}ms)` : ""),
+    `Chunk:   ${s.chunk} (${s.chunksLoaded}/${s.chunksTotal} loaded, ${s.chunkPrefetches} prefetched)`,
+    `Memory:  WASM 0.0 MiB · Audio PCM 0.0 MiB`,
+    `         GPU ${s.memory.gpuMB} MiB (${s.memory.textures} tex, ${s.memory.evictions} evict) · JS ${s.memory.jsMB ?? "n/a"} MiB`,
+    `Net:     chunks ${s.net.chunkReq} (hit ${s.net.chunkHits}) · range ${s.net.rangeReq} (hit ${s.net.rangeHits}) · ${s.net.MB} MiB`,
+    `Layers:  ${vis}`,
+    `Stats:   steps ${s.stats.steps} · imgs ${s.stats.imagesLoaded} (fail ${s.stats.imagesFailed}) · voices ${s.stats.voicesPlayed}`,
+    `Lang:    ${s.lang.toUpperCase()} · barriers ${s.stats.barriersHit} · errors ${s.net.errors.length}`,
+  ].join("\n")
+}
+
+let didResume = false
+if (resumeOk && !initialLabel) {
+  try {
+    const raw = localStorage.getItem(QR_KEY)
+    if (raw) {
+      await eng.restore(parseSnap(raw))
+      didResume = true
+      mark("resumed")
+    }
+  } catch {
+    localStorage.removeItem(QR_KEY)
+  }
+} else {
+  if (!initialLabel) localStorage.removeItem(QR_KEY)
+  mark("qr-reset")
+}
+if (!didResume) await eng.start(initialLabel || "start")
+bootFill.style.width = "100%"
+bootMsg.remove()
+bootBar.remove()
+mark("ready")
+
+// Controls
+let skipMode = false
+const skipBtn = document.getElementById("btn-skip")
+const advance = () => {
+  if (eng.current?.type === "say" || eng.current?.type === "pause") {
+    clearTimers()
+    eng.step()
+  }
+}
+const skipTick = () => {
+  if (!skipMode) return
+  if (eng.current?.type === "say" || eng.current?.type === "pause") {
+    clearTimers()
+    eng.step().then(() => setTimeout(skipTick, 65))
+  } else {
+    skipMode = false
+    skipBtn.classList.remove("on")
+  }
+}
+skipBtn.onclick = () => { skipMode = !skipMode; skipBtn.classList.toggle("on", skipMode); if (skipMode) skipTick() }
+boxEl.onclick = advance
+overlayEl.onclick = advance
+document.getElementById("c").onclick = advance
+document.getElementById("btn-back").onclick = () => { clearTimers(); eng.rollback() }
+langBtn.onclick = () => eng.setLang(eng.lang === "en" ? "ru" : "en")
+document.getElementById("btn-fs").onclick = () => {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {})
+  else document.exitFullscreen?.().catch(() => {})
+}
+document.getElementById("btn-portrait-ok").onclick = () => document.body.classList.add("allow-portrait")
+
+const toggleHud = () => { hudEl.style.display = hudEl.style.display === "block" ? "none" : "block"; if (hudEl.style.display === "block") renderHud() }
+document.getElementById("btn-hud").onclick = toggleHud
+document.getElementById("hud-close").onclick = toggleHud
+document.getElementById("hud-copy").onclick = () => {
+  const txt = JSON.stringify(readLog(), null, 1)
+  navigator.clipboard?.writeText(txt).catch(() => {})
+}
+document.getElementById("hud-fresh").onclick = () => { localStorage.removeItem(QR_KEY); location.href = location.pathname + "?fresh=1" }
+
+const saveModal = document.getElementById("modal-save")
+const saveGrid = document.getElementById("save-grid")
+function openSaves() {
+  saveGrid.innerHTML = ""
+  for (let i = 1; i <= 6; i++) {
+    const id = String(i)
+    const rec = eng.saveSlots[id]
+    const card = document.createElement("div")
+    card.className = "slot"
+    card.innerHTML = `${rec?.thumb ? `<img src="${rec.thumb}">` : `<div style="aspect-ratio:16/9;background:#08080b;display:flex;align-items:center;justify-content:center;color:#555">Slot ${i}</div>`}
+      <div style="color:#ccc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${rec ? rec.desc || id : "Empty"}</div>
+      <div class="btns"><button data-s="${id}">Save</button><button data-l="${id}" ${rec ? "" : "disabled"}>Load</button></div>`
+    card.querySelector("[data-s]").onclick = () => { eng.saveSlot(id); openSaves() }
+    card.querySelector("[data-l]").onclick = async () => { await eng.loadSlot(id); saveModal.style.display = "none" }
+    saveGrid.appendChild(card)
+  }
+  saveModal.style.display = "flex"
+}
+document.getElementById("btn-save").onclick = openSaves
+
+const logModal = document.getElementById("modal-log")
+const logList = document.getElementById("backlog-list")
+document.getElementById("btn-log").onclick = () => {
+  logList.innerHTML = ""
+  for (const e of eng.backlog.slice(-60).reverse()) {
+    const row = document.createElement("div")
+    row.className = "entry"
+    if (e.who) {
+      const w = document.createElement("div")
+      w.className = "w"
+      w.style.color = e.color || "#e8e0d4"
+      w.textContent = eng.localizeWho(e.who)
+      row.appendChild(w)
+    }
+    const t = document.createElement("div")
+    renderRichText(t, eng.localizeSayRaw(e.pc, e.rawWhat))
+    row.appendChild(t)
+    logList.appendChild(row)
+  }
+  logModal.style.display = "flex"
+}
+document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => (document.getElementById(b.dataset.close).style.display = "none")))
+
+addEventListener("keydown", (e) => {
+  if (e.code === "F12" || e.code === "Backslash") { e.preventDefault(); toggleHud(); return }
+  if (e.code === "KeyH") { e.preventDefault(); document.getElementById("btn-log").click(); return }
+  if (e.code === "Tab") { e.preventDefault(); skipBtn.click(); return }
+  if ((e.code === "Space" || e.code === "Enter") && saveModal.style.display !== "flex" && logModal.style.display !== "flex") {
+    e.preventDefault(); advance()
+  }
+})
+</script>
+</body>
+</html>

@@ -1,0 +1,897 @@
+// Full-game streaming chunked engine for bs_engine (v2: exact Ren'Py layers + MouseParallax,
+// `extend` dialogue appending, Character what_color/outlines, `show text` title cards,
+// looping ATL transforms + distortion_perlin boil, mobile-art selection, and full host syscalls).
+import { VM } from "./vm.mjs"
+
+export function stringifySnap(obj) {
+  return JSON.stringify(obj, (_, v) => (v instanceof Set ? { __bsSet: [...v] } : v))
+}
+
+export function parseSnap(str) {
+  return JSON.parse(str, (_, v) => (v && typeof v === "object" && Array.isArray(v.__bsSet) ? new Set(v.__bsSet) : v))
+}
+
+export function stripTags(s) {
+  return String(s || "")
+    .replace(/\{[^}]*\}/g, "")
+    .replace(/\[\[/g, "[")
+    .replace(/\\n/g, "\n")
+    .replace(/\\"/g, '"')
+}
+
+// Safe DOM builder for Ren'Py rich text tags: {i}, {b}, {color=#...}, {size=N}
+export function renderRichText(container, rawText) {
+  container.textContent = ""
+  const s = String(rawText || "")
+    .replace(/\[\[/g, "[")
+    .replace(/\\n/g, "\n")
+    .replace(/\\"/g, '"')
+  const stack = [container]
+  const rx = /\{(\/?)(i|b|color|size|outlinecolor|w|p|nw|fast)(?:=([^}]*))?\}/g
+  let last = 0
+  let m
+  const appendText = (txt) => {
+    if (txt) stack[stack.length - 1].appendChild(document.createTextNode(txt))
+  }
+  while ((m = rx.exec(s))) {
+    appendText(s.slice(last, m.index))
+    last = rx.lastIndex
+    const [, close, tag, val] = m
+    if (tag === "w" || tag === "p" || tag === "nw" || tag === "fast" || tag === "outlinecolor") continue
+    if (close) {
+      if (stack.length > 1) stack.pop()
+    } else {
+      let el
+      if (tag === "i") el = document.createElement("em")
+      else if (tag === "b") el = document.createElement("strong")
+      else {
+        el = document.createElement("span")
+        if (tag === "color" && val) {
+          const hex = val.startsWith("#") ? val : "#" + val
+          if (/^#[0-9a-fA-F]{3,8}$/.test(hex)) el.style.color = hex
+        } else if (tag === "size" && val) {
+          const px = parseFloat(val)
+          if (Number.isFinite(px) && px > 8 && px < 140) el.style.fontSize = Math.round(px * 0.56) + "px"
+        }
+      }
+      stack[stack.length - 1].appendChild(el)
+      stack.push(el)
+    }
+  }
+  appendText(s.slice(last))
+}
+
+function truth(v) {
+  if (v === null || typeof v !== "object") return !!v
+  if (Array.isArray(v)) return !!v.length
+  if (v instanceof Set) return !!v.size
+  return !!Object.keys(v).length
+}
+
+function warp(name, t) {
+  t = Math.max(0, Math.min(1, t))
+  if (name === "ease") return 0.5 - Math.cos(t * Math.PI) * 0.5
+  if (name === "easein") return t * t
+  if (name === "easeout") return 1 - (1 - t) * (1 - t)
+  return t
+}
+
+export class BSEngine {
+  constructor({
+    boot,
+    fetchChunk,
+    fetchRuChunk,
+    stage,
+    audio,
+    lang = "en",
+    useMobileArt = false,
+    onState,
+    onScreen,
+    onOverlayText,
+    storagePrefix = "bs-stp-",
+  }) {
+    this.boot = boot
+    this.fetchChunk = fetchChunk
+    this.fetchRuChunk = fetchRuChunk
+    this.stage = stage
+    this.audio = audio
+    this.lang = lang
+    this.useMobileArt = useMobileArt
+    this.onState = onState || (() => {})
+    this.onScreen = onScreen || (() => {})
+    this.onOverlayText = onOverlayText || (() => {})
+    this.storagePrefix = storagePrefix
+
+    this.layerOrder = boot.layers || ["master", "farback", "back", "front", "inyourface", "transient", "screens", "overlay"]
+    this.parallaxMap = boot.parallax || { farback: 40, back: 20, front: -20, inyourface: -40 }
+
+    this.chunks = new Map()
+    this.chunkPromises = new Map()
+    this.ruChunks = new Map()
+    this.ruPromises = new Map()
+    this.activeChunkId = null
+
+    this.layers = new Map(this.layerOrder.map((l) => [l, []]))
+    this.overlayText = null
+    this.current = null
+    this.lastSay = null // for `extend` speaker appending
+    this.history = []
+    this.backlog = []
+    this.achievements = this._loadAchievements()
+    this.saveSlots = this._loadSaveIndex()
+    this.stats = { steps: 0, chunksLoaded: 0, chunkPrefetches: 0, barriersHit: 0 }
+
+    const fakeProgram = {
+      version: 1,
+      hash: boot.hash,
+      defaults: boot.defaults,
+      functions: boot.functions,
+      labels: boot.labels,
+      code: [],
+    }
+    this.vm = new VM(fakeProgram, null, {
+      project: true,
+      entry: boot.entry || "start",
+      host: this._buildHost(),
+    })
+    this.vm.s.vars["_preferences.language"] = lang === "ru" ? "russian" : null
+
+    this._raf = 0
+    if (this.stage) this._startLoop()
+  }
+
+  _loadAchievements() {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(this.storagePrefix + "ach") || "[]"))
+    } catch {
+      return new Set()
+    }
+  }
+  _saveAchievements() {
+    try {
+      localStorage.setItem(this.storagePrefix + "ach", JSON.stringify([...this.achievements]))
+    } catch {}
+  }
+  _loadSaveIndex() {
+    try {
+      return parseSnap(localStorage.getItem(this.storagePrefix + "saves") || "{}")
+    } catch {
+      return {}
+    }
+  }
+  _persistSaveIndex() {
+    try {
+      localStorage.setItem(this.storagePrefix + "saves", stringifySnap(this.saveSlots))
+    } catch {}
+  }
+
+  _buildHost() {
+    const self = this
+    return {
+      "renpy.music.is_playing": ([ch = "music"]) => self.audio?.isPlaying(ch) ?? false,
+      "renpy.showing": ([name, layer = "master"]) => {
+        const list = self.layers.get(layer) || []
+        const tag = String(name || "").split(" ")[0]
+        return list.some((it) => it.tag === tag || it.name === name)
+      },
+      "renpy.has_screen": () => false,
+      "renpy.activity_available": () => false,
+      "renpy.activity_resume": () => null,
+      "renpy.activity_end": () => null,
+      "renpy.log": () => null,
+      "renpy.free_memory": () => {
+        self.stage?.gc(true, self._pinnedKeys())
+        return null
+      },
+      "renpy.start_predict": () => null,
+      "renpy.stop_predict": () => null,
+      "renpy.show_screen": ([name], kw) => {
+        self.onScreen("show", name, kw)
+        return null
+      },
+      "renpy.hide_screen": ([name]) => {
+        self.onScreen("hide", name, {})
+        return null
+      },
+      "renpy.change_language": ([lang]) => {
+        self.setLang(lang === "russian" ? "ru" : "en")
+        return null
+      },
+      "renpy.save": ([slot = "1"]) => {
+        self.saveSlot(String(slot))
+        return null
+      },
+      "renpy.load": ([slot = "1"]) => {
+        self.loadSlot(String(slot))
+        return null
+      },
+      "renpy.unlink_save": ([slot]) => {
+        delete self.saveSlots[String(slot)]
+        self._persistSaveIndex()
+        return null
+      },
+      "renpy.list_saved_games": ([regexp = ""]) => {
+        const rx = regexp ? new RegExp(regexp) : null
+        return Object.entries(self.saveSlots)
+          .filter(([k]) => !rx || rx.test(k))
+          .map(([k, v]) => [k, v.desc || "", null, v.ts || 0])
+      },
+      "renpy.newest_slot": ([regexp = ""]) => {
+        const rx = regexp ? new RegExp(regexp) : null
+        let best = null
+        for (const [k, v] of Object.entries(self.saveSlots)) {
+          if (rx && !rx.test(k)) continue
+          if (!best || (v.ts || 0) > best.ts) best = { k, ts: v.ts || 0 }
+        }
+        return best ? best.k : null
+      },
+      "renpy.run": ([action]) => {
+        self.onScreen("run", action?.raw || String(action || ""), {})
+        return null
+      },
+      "renpy.quit": () => {
+        self.onScreen("quit", null, {})
+        return null
+      },
+      "achievement.grant": ([id]) => {
+        if (id) {
+          self.achievements.add(String(id))
+          self._saveAchievements()
+        }
+        return null
+      },
+      "achievement.has": ([id]) => self.achievements.has(String(id)),
+      "achievement.sync": () => null,
+      "datetime.date.today": () => new Date().toISOString().slice(0, 10),
+    }
+  }
+
+  chunkIdForPc(pc) {
+    const ranges = this.boot.pcRanges
+    let lo = 0
+    let hi = ranges.length - 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const [a, b, cid] = ranges[mid]
+      if (pc < a) hi = mid - 1
+      else if (pc > b) lo = mid + 1
+      else return cid
+    }
+    return null
+  }
+
+  async ensureChunk(cid) {
+    if (!cid) return null
+    if (this.chunks.has(cid)) return this.chunks.get(cid)
+    if (!this.chunkPromises.has(cid)) {
+      const p = Promise.resolve(this.fetchChunk(cid)).then((data) => {
+        this.chunks.set(cid, data)
+        this.stats.chunksLoaded++
+        return data
+      })
+      this.chunkPromises.set(cid, p)
+    }
+    return this.chunkPromises.get(cid)
+  }
+
+  async ensureRuChunk(cid) {
+    if (!cid || !this.fetchRuChunk) return null
+    if (this.ruChunks.has(cid)) return this.ruChunks.get(cid)
+    if (!this.ruPromises.has(cid)) {
+      const p = Promise.resolve(this.fetchRuChunk(cid))
+        .then((data) => {
+          this.ruChunks.set(cid, data || { say: {}, str: {} })
+          return this.ruChunks.get(cid)
+        })
+        .catch(() => ({ say: {}, str: {} }))
+      this.ruPromises.set(cid, p)
+    }
+    return this.ruPromises.get(cid)
+  }
+
+  _prefetchSuccessors(cid) {
+    const nexts = this.boot.chunkGraph[cid] || []
+    for (const nx of nexts.slice(0, 3)) {
+      if (!this.chunks.has(nx) && !this.chunkPromises.has(nx)) {
+        this.stats.chunkPrefetches++
+        this.ensureChunk(nx).catch(() => {})
+        if (this.lang === "ru") this.ensureRuChunk(nx).catch(() => {})
+      }
+    }
+  }
+
+  async setLang(lang) {
+    this.lang = lang
+    this.vm.s.vars["_preferences.language"] = lang === "ru" ? "russian" : null
+    if (lang === "ru" && this.activeChunkId) {
+      await this.ensureRuChunk(this.activeChunkId)
+    }
+    if (this.current) this.onState(this.current)
+    if (this.overlayText) this.onOverlayText(this.localizeStr(this.activeChunkId, this.overlayText))
+  }
+
+  localizeWho(whoName) {
+    if (!whoName) return ""
+    if (this.lang === "ru" && this.boot.ruCharNames?.[whoName]) return this.boot.ruCharNames[whoName]
+    return whoName
+  }
+
+  localizeSayRaw(pc, rawWhat) {
+    if (this.lang === "ru") {
+      const cid = this.chunkIdForPc(pc)
+      const ru = cid && this.ruChunks.get(cid)?.say?.[String(pc)]
+      if (ru) return ru
+    }
+    return rawWhat || ""
+  }
+
+  localizeSay(pc, rawWhat) {
+    return stripTags(this.localizeSayRaw(pc, rawWhat))
+  }
+
+  localizeStr(cid, rawText) {
+    if (this.lang === "ru") {
+      const ru = (cid && this.ruChunks.get(cid)?.str?.[rawText]) || this.boot.ruCharNames?.[rawText]
+      if (ru) return ru
+    }
+    return rawText || ""
+  }
+
+  localizeMenu(pc, rawText) {
+    return stripTags(this.localizeStr(this.chunkIdForPc(pc), rawText))
+  }
+
+  async start(label = null) {
+    if (label && Object.hasOwn(this.boot.labels, label)) {
+      this.vm.s.pc = this.boot.labels[label]
+    }
+    const cid = this.chunkIdForPc(this.vm.s.pc)
+    await this.ensureChunk(cid)
+    if (this.lang === "ru") await this.ensureRuChunk(cid)
+    this.activeChunkId = cid
+    this._prefetchSuccessors(cid)
+    return this.step()
+  }
+
+  async step(choice = null) {
+    if (this.current && this.current.type !== "end" && this.current.type !== "pause") {
+      this.history.push(this.snapshot())
+      if (this.history.length > 40) this.history.shift()
+    }
+    const vm = this.vm
+    const s = vm.s
+    let pendingChoice = choice
+    let sawOverlayOrVisual = false
+
+    for (let guard = 0; guard < 5000; guard++) {
+      if (s.pc === -1) {
+        this.current = { type: "end" }
+        this.onState(this.current)
+        return this.current
+      }
+      const pc = s.pc
+      const cid = this.chunkIdForPc(pc)
+      if (!cid) {
+        this.current = { type: "end" }
+        this.onState(this.current)
+        return this.current
+      }
+      if (cid !== this.activeChunkId) {
+        this.activeChunkId = cid
+        this._prefetchSuccessors(cid)
+      }
+      const chunk = this.chunks.get(cid) || (await this.ensureChunk(cid))
+      if (this.lang === "ru" && !this.ruChunks.has(cid)) {
+        await this.ensureRuChunk(cid)
+      }
+      const ins = chunk.code[String(pc)]
+      if (!ins) {
+        this.current = { type: "end" }
+        this.onState(this.current)
+        return this.current
+      }
+
+      const [op, next, x] = ins
+      this.stats.steps++
+
+      const vop = chunk.vops[String(pc)]
+      if (vop) {
+        if (vop.op === "pause" && this.stage && sawOverlayOrVisual && vop.dur >= 0.45) {
+          s.pc = next
+          this.current = { type: "pause", pc, chunk: cid, dur: Math.min(vop.dur, 3.0) }
+          this.onState(this.current)
+          return this.current
+        }
+        this._applyVisualOp(vop, chunk)
+        if (vop.op === "show_text" || vop.op === "scene" || vop.op === "show") sawOverlayOrVisual = true
+      }
+      const aop = chunk.audio[String(pc)]
+      if (aop) this._applyAudioOp(aop, chunk)
+
+      if (op === "say") {
+        s.pc = next
+        const [whoKey, rawWhat] = chunk.say[String(pc)] || [null, ""]
+        let whoName = null
+        let whoColor = "#f0e8dc"
+        let whatColor = "#f2ece1"
+        let outline = null
+        let hideWho = false
+        let combinedParts = [{ pc, rawWhat }]
+
+        if (whoKey === "extend" && this.lastSay) {
+          whoName = this.lastSay.who
+          whoColor = this.lastSay.color
+          whatColor = this.lastSay.whatColor
+          outline = this.lastSay.outline
+          hideWho = this.lastSay.hideWho
+          combinedParts = [...this.lastSay.parts, { pc, rawWhat }]
+        } else {
+          const ch = whoKey ? this.boot.characters[whoKey] : null
+          whoName = ch ? ch.name : whoKey
+          whoColor = ch ? ch.color : "#f0e8dc"
+          whatColor = ch ? ch.what_color || "#f2ece1" : "#f2ece1"
+          outline = ch ? ch.outline : null
+          hideWho = typeof whoColor === "string" && /^#[0-9a-fA-F]{6}00$/.test(whoColor)
+        }
+
+        const nw = /\{nw\}/.test(rawWhat || "")
+        this.current = {
+          type: "say",
+          pc,
+          chunk: cid,
+          who: whoName,
+          color: whoColor,
+          whatColor,
+          outline,
+          hideWho,
+          rawWhat,
+          parts: combinedParts,
+          nw,
+        }
+        this.lastSay = this.current
+        this.backlog.push({ pc, who: hideWho ? "" : whoName, color: whatColor, rawWhat })
+        if (this.backlog.length > 200) this.backlog.shift()
+        this._prefetchLookahead(next, chunk)
+        this.onState(this.current)
+        return this.current
+      }
+
+      if (op === "menu") {
+        const valid = x.filter((row) => truth(vm.expr(row[1])))
+        if (!valid.length) {
+          s.pc = next
+          continue
+        }
+        if (pendingChoice === null) {
+          const captions = chunk.menus[String(pc)] || {}
+          this.current = {
+            type: "menu",
+            pc,
+            chunk: cid,
+            items: valid.map(([slot]) => ({
+              slot,
+              raw: captions[String(slot)] || `Choice ${slot}`,
+            })),
+          }
+          this.onState(this.current)
+          return this.current
+        }
+        const picked = valid.find((r) => r[0] === pendingChoice)
+        if (!picked) throw new Error("Invalid menu choice " + pendingChoice)
+        s.pc = picked[2]
+        pendingChoice = null
+        continue
+      }
+
+      let dst = next
+      switch (op) {
+        case "label":
+        case "next":
+        case "voice":
+        case "effect":
+          break
+        case "jump":
+          dst = x
+          break
+        case "call":
+          s.stack.push(next)
+          dst = x
+          break
+        case "return":
+          vm.write("_return", vm.expr(x))
+          dst = s.stack.pop() ?? -1
+          break
+        case "python":
+          vm.suite(x)
+          break
+        case "if":
+          for (const [cond, target] of x) {
+            if (truth(vm.expr(cond))) {
+              dst = target
+              break
+            }
+          }
+          break
+        case "block":
+          this.stats.barriersHit++
+          dst = next
+          break
+        default:
+          break
+      }
+      s.pc = dst
+    }
+    throw new Error("Step limit exceeded")
+  }
+
+  _prefetchLookahead(startPc, chunk) {
+    if (!this.stage && !this.audio) return
+    let pc = startPc
+    for (let i = 0; i < 8 && pc >= 0; i++) {
+      const ins = chunk.code[String(pc)]
+      if (!ins) break
+      const vop = chunk.vops[String(pc)]
+      if (vop && (vop.op === "scene" || vop.op === "show") && vop.name?.length) {
+        const res = this._resolveImage(vop.name.join(" "), 0, chunk)
+        if (res?.kind === "image" && res.coord) this.stage?.preload(res.coord)
+      }
+      const aop = chunk.audio[String(pc)]
+      if (aop && aop.op === "voice" && aop.file) {
+        const coord = this._findAsset(aop.file, chunk)
+        if (coord) this.audio?.preload(coord)
+      }
+      if (ins[0] === "jump") pc = ins[2]
+      else if (ins[0] === "if" || ins[0] === "menu" || ins[0] === "return") break
+      else pc = ins[1]
+    }
+  }
+
+  _applyVisualOp(vop, chunk) {
+    if (vop.op === "call_screen") {
+      this.onScreen("call", vop.screen, {})
+      return
+    }
+    if (vop.op === "show_text") {
+      // STP uses {color=#FFFFFF00}...{/color} for invisible screen-reader-only chapter labels.
+      if (/^\{color=#[0-9a-fA-F]{6}00\}/.test(String(vop.text || "").trim())) return
+      this.overlayText = vop.text
+      this.onOverlayText(this.localizeStr(chunk.id, vop.text))
+      return
+    }
+    if (vop.op === "hide_text") {
+      this.overlayText = null
+      this.onOverlayText(null)
+      return
+    }
+    if (vop.op === "pause") return
+    const layerName = vop.layer || "master"
+    if (!this.layers.has(layerName)) this.layers.set(layerName, [])
+    const list = this.layers.get(layerName)
+    if (vop.op === "scene") {
+      if (layerName === "master" && this.overlayText) {
+        this.overlayText = null
+        this.onOverlayText(null)
+      }
+      this.stage?.capturePrevForTransition()
+      list.length = 0
+      if (vop.name && vop.name.length) {
+        const full = vop.name.join(" ")
+        list.push(this._makeLayerItem(vop.tag || vop.name[0], full, vop.at || [], vop.zorder ?? 0, chunk.id, vop.atl))
+      }
+    } else if (vop.op === "show") {
+      this.stage?.capturePrevForTransition()
+      const full = (vop.name || []).join(" ")
+      const tag = vop.tag || (vop.name && vop.name[0])
+      const idx = list.findIndex((it) => it.tag === tag)
+      const prevAt = idx >= 0 && (!vop.at || !vop.at.length) ? list[idx].at : vop.at || []
+      const item = this._makeLayerItem(tag, full, prevAt, vop.zorder ?? (idx >= 0 ? list[idx].zorder : 0), chunk.id, vop.atl)
+      if (idx >= 0) list[idx] = item
+      else list.push(item)
+      list.sort((a, b) => (a.zorder || 0) - (b.zorder || 0))
+    } else if (vop.op === "hide") {
+      this.stage?.capturePrevForTransition()
+      const tag = vop.tag || (vop.name && vop.name[0])
+      const idx = list.findIndex((it) => it.tag === tag)
+      if (idx >= 0) list.splice(idx, 1)
+    } else if (vop.op === "with" && vop.tr) {
+      this.stage?.startTransition(vop.tr)
+    }
+  }
+
+  _applyAudioOp(aop, chunk) {
+    if (!this.audio) return
+    const mapCoord = (f) => this._findAsset(f, chunk)
+    if (aop.op === "voice" && aop.file) {
+      this.audio.voice(mapCoord(aop.file))
+    } else if (aop.op === "play" && aop.files?.length) {
+      const coords = aop.files.map(mapCoord).filter(Boolean)
+      if (coords.length) this.audio.play(aop.channel || "music", coords, { fadein: aop.fadein, loop: aop.loop })
+    } else if (aop.op === "queue" && aop.files?.length) {
+      const coords = aop.files.map(mapCoord).filter(Boolean)
+      if (coords.length) this.audio.queue(aop.channel || "music", coords)
+    } else if (aop.op === "stop") {
+      this.audio.stop(aop.channel || "music", aop.fadeout || 0)
+    } else if (aop.op === "volume" && aop.raw) {
+      const m = /^([0-9.]+)(?:\s*,\s*delay=([0-9.]+))?/.exec(aop.raw)
+      const chm = /channel=['"]([^'"]+)['"]/.exec(aop.raw)
+      if (m) this.audio.setVolume(chm ? chm[1] : "music", parseFloat(m[1]), m[2] ? parseFloat(m[2]) : 0)
+    }
+  }
+
+  _makeLayerItem(tag, name, at, zorder, chunkId, inlineAtl = null) {
+    const item = { tag, name, at: at || [], zorder: zorder || 0, chunkId, inlineAtl, startMs: performance.now() }
+    const chunk = this.chunks.get(chunkId)
+    if (chunk) {
+      const res = this._resolveImage(name, 0, chunk)
+      if (res?.kind === "image" && res.coord) this.stage?.preload(res.coord)
+    }
+    return item
+  }
+
+  _findImageSpec(name, preferredChunk) {
+    if (preferredChunk?.images?.[name]) return [preferredChunk.images[name], preferredChunk]
+    for (const ch of this.chunks.values()) {
+      if (ch.images?.[name]) return [ch.images[name], ch]
+    }
+    return [null, preferredChunk]
+  }
+
+  _findAsset(ref, preferredChunk) {
+    if (!ref) return null
+    const pick = (ch) => {
+      if (!ch) return null
+      if (this.useMobileArt && ch.mobAssets?.[ref]) return ch.mobAssets[ref]
+      return ch.assets?.[ref] || null
+    }
+    const direct = pick(preferredChunk)
+    if (direct) return direct
+    for (const ch of this.chunks.values()) {
+      const hit = pick(ch)
+      if (hit) return hit
+    }
+    return null
+  }
+
+  _applyAtlOps(ops, elapsedMs, props) {
+    let boil = false
+    if (!ops || !ops.length) return boil
+    const steps = []
+    let hasRepeat = false
+    let totalDur = 0
+    for (const st of ops) {
+      if (st.op === "repeat") {
+        hasRepeat = true
+        continue
+      }
+      if (st.op !== "step") continue
+      const dur = typeof st.dur === "number" ? st.dur * 1000 : 0
+      steps.push({ dur, warper: st.warper || "linear", props: st.props || {} })
+      totalDur += dur
+    }
+    let t = hasRepeat && totalDur > 0 ? elapsedMs % totalDur : elapsedMs
+    for (const st of steps) {
+      if (st.props.shader && String(st.props.shader).includes("distortion")) boil = true
+      if (st.dur <= 0) {
+        for (const [k, v] of Object.entries(st.props)) if (typeof v === "number") props[k] = v
+        continue
+      }
+      if (t <= 0) break
+      const f = warp(st.warper, Math.min(1, t / st.dur))
+      for (const [k, v] of Object.entries(st.props)) {
+        if (typeof v !== "number") continue
+        const prev = props[k] ?? (k === "alpha" || k.includes("zoom") ? 1 : 0)
+        props[k] = prev + (v - prev) * f
+      }
+      t -= st.dur
+    }
+    return boil
+  }
+
+  _evalTransformProps(atList, inlineAtl, elapsedMs) {
+    const props = {}
+    let boil = false
+    for (const tfName of atList || []) {
+      const nm = String(tfName).split("(")[0].trim()
+      if (/boil|jitter|distortion|warp/i.test(nm)) boil = true
+      if (nm === "left") Object.assign(props, { xalign: 0.15, yalign: 1.0 })
+      else if (nm === "right") Object.assign(props, { xalign: 0.85, yalign: 1.0 })
+      else if (nm === "center" || nm === "mid" || nm === "truecenter") {
+        Object.assign(props, { xalign: 0.5, yalign: nm === "truecenter" ? 0.5 : 1.0 })
+      }
+      const tf = this.boot.transforms?.[nm]
+      if (tf?.ops && this._applyAtlOps(tf.ops, elapsedMs, props)) boil = true
+    }
+    if (inlineAtl && this._applyAtlOps(inlineAtl, elapsedMs, props)) boil = true
+    return { props, boil }
+  }
+
+  _resolveImage(name, elapsedMs, chunk, depth = 0) {
+    if (!name || depth > 8) return null
+    const [spec, owner] = this._findImageSpec(name, chunk)
+    if (!spec) {
+      const coord = this._findAsset(name, chunk)
+      if (coord) return { kind: "image", coord, boil: false }
+      if (name === "bg black" || name === "black") return { kind: "solid", color: "#000000" }
+      return null
+    }
+    if (spec.kind === "solid") return { kind: "solid", color: spec.color || "#000000" }
+    if (spec.kind === "null") return null
+    if (spec.kind === "file") {
+      const coord = this._findAsset(spec.path, owner)
+      return coord ? { kind: "image", coord, boil: false } : null
+    }
+    if (spec.kind === "movie") {
+      const coord = this._findAsset(spec.play, owner)
+      return coord ? { kind: "movie", coord, loop: spec.loop !== false } : null
+    }
+    if (spec.kind === "switch") {
+      for (const [cond, ref] of spec.branches) {
+        try {
+          if (truth(this.vm.expr(cond))) {
+            const sub = this._resolveImage(ref[0], elapsedMs, owner, depth + 1)
+            if (sub && ref[1] && /boil|jitter|distortion|warp/i.test(ref[1])) sub.boil = true
+            return sub
+          }
+        } catch {}
+      }
+      return null
+    }
+    if (spec.kind === "atl") {
+      const frames = []
+      let totalDur = 0
+      let repeats = false
+      for (const st of spec.ops || []) {
+        if (st.op === "repeat") {
+          repeats = true
+          continue
+        }
+        if (st.op === "step") {
+          const ch = st.children?.[0]
+          const dur = typeof st.dur === "number" ? st.dur * 1000 : 0
+          if (typeof ch === "string") {
+            frames.push({ child: ch, dur: dur || 180 })
+            totalDur += dur || 180
+          } else if (dur > 0 && frames.length) {
+            frames[frames.length - 1].dur = dur
+            totalDur = frames.reduce((a, f) => a + f.dur, 0)
+          }
+        }
+      }
+      if (!frames.length) return null
+      for (const f of frames) {
+        const sub = this._resolveImage(f.child, elapsedMs, owner, depth + 1)
+        if (sub?.kind === "image" && sub.coord) this.stage?.preload(sub.coord)
+      }
+      let t = totalDur > 0 ? (repeats ? elapsedMs % totalDur : Math.min(elapsedMs, totalDur - 1)) : 0
+      let pick = frames[0]
+      for (const f of frames) {
+        if (t < f.dur) {
+          pick = f
+          break
+        }
+        t -= f.dur
+      }
+      return this._resolveImage(pick.child, elapsedMs, owner, depth + 1)
+    }
+    return null
+  }
+
+  _pinnedKeys() {
+    const set = new Set()
+    for (const list of this.layers.values()) {
+      for (const it of list) {
+        const ch = this.chunks.get(it.chunkId)
+        const res = this._resolveImage(it.name, 0, ch)
+        if (res?.coord) set.add(this.stage._coordKey(res.coord))
+      }
+    }
+    return set
+  }
+
+  _startLoop() {
+    const tick = (now) => {
+      const drawList = []
+      // Iterate in EXACT Ren'Py config.layers order (master -> farback -> back -> front -> inyourface)
+      for (const layerName of this.layerOrder) {
+        const list = this.layers.get(layerName)
+        if (!list || !list.length) continue
+        const parallax = this.parallaxMap[layerName] || 0
+        for (const it of list) {
+          const ch = this.chunks.get(it.chunkId)
+          const elapsed = now - it.startMs
+          const res = this._resolveImage(it.name, elapsed, ch)
+          if (!res) continue
+          const tf = this._evalTransformProps(it.at, it.inlineAtl, elapsed)
+          drawList.push({
+            ...res,
+            props: tf.props,
+            boil: !!(res.boil || tf.boil),
+            parallax,
+          })
+        }
+      }
+      this.stage.render(drawList, now)
+      this._raf = requestAnimationFrame(tick)
+    }
+    this._raf = requestAnimationFrame(tick)
+  }
+
+  rollback() {
+    if (!this.history.length) return false
+    const prev = this.history.pop()
+    this.restore(prev)
+    return true
+  }
+
+  snapshot() {
+    return {
+      vm: this.vm.snapshot(),
+      activeChunkId: this.activeChunkId,
+      layers: [...this.layers.entries()].map(([k, list]) => [
+        k,
+        list.map((it) => ({
+          tag: it.tag,
+          name: it.name,
+          at: it.at,
+          zorder: it.zorder,
+          chunkId: it.chunkId,
+          inlineAtl: it.inlineAtl || null,
+        })),
+      ]),
+      overlayText: this.overlayText,
+      audio: this.audio?.snapshot() || {},
+      current: this.current ? structuredClone(this.current) : null,
+      lastSay: this.lastSay ? structuredClone(this.lastSay) : null,
+      lang: this.lang,
+    }
+  }
+
+  async restore(snap) {
+    this.vm.restore(snap.vm)
+    this.lang = snap.lang || this.lang
+    const needed = new Set([snap.activeChunkId, this.chunkIdForPc(this.vm.s.pc)])
+    for (const [, list] of snap.layers || []) for (const it of list) if (it.chunkId) needed.add(it.chunkId)
+    await Promise.all([...needed].filter(Boolean).map((cid) => this.ensureChunk(cid)))
+    if (this.lang === "ru") {
+      await Promise.all([...needed].filter(Boolean).map((cid) => this.ensureRuChunk(cid)))
+    }
+    this.activeChunkId = snap.activeChunkId || this.chunkIdForPc(this.vm.s.pc)
+    this.layers = new Map(this.layerOrder.map((l) => [l, []]))
+    for (const [layer, list] of snap.layers || []) {
+      this.layers.set(
+        layer,
+        list.map((it) => this._makeLayerItem(it.tag, it.name, it.at, it.zorder, it.chunkId, it.inlineAtl)),
+      )
+    }
+    this.overlayText = snap.overlayText || null
+    this.onOverlayText(this.overlayText ? this.localizeStr(this.activeChunkId, this.overlayText) : null)
+    this.audio?.restore(snap.audio)
+    this.current = snap.current ? structuredClone(snap.current) : null
+    this.lastSay = snap.lastSay ? structuredClone(snap.lastSay) : null
+    this._prefetchSuccessors(this.activeChunkId)
+    this.onState(this.current)
+  }
+
+  saveSlot(slotId) {
+    const thumb = this.stage ? this.stage.captureThumbnailDataUrl() : null
+    const desc =
+      this.current?.type === "say"
+        ? this.localizeSay(this.current.pc, this.current.rawWhat).slice(0, 64)
+        : this.activeChunkId
+    this.saveSlots[slotId] = { ts: Date.now(), desc, thumb, snap: this.snapshot() }
+    this._persistSaveIndex()
+    return this.saveSlots[slotId]
+  }
+
+  async loadSlot(slotId) {
+    const rec = this.saveSlots[slotId]
+    if (!rec?.snap) return false
+    await this.restore(rec.snap)
+    return true
+  }
+
+  destroy() {
+    cancelAnimationFrame(this._raf)
+    this.audio?.stopAll()
+  }
+}

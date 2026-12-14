@@ -308,8 +308,23 @@ def stage_engine(out: Path):
     return write_release_manifest(out, "_engine", ENGINE_V)
 
 
+def stage_bseng(out: Path):
+    """Native zero-WASM/zero-Python bs_engine builds (reuses existing game media packs on HF)."""
+    stp_dist = Path("/Volumes/Untitled/.stp-audit3/sota/bs_probe/dist")
+    stp_out = out / "slaytheprincess"
+    link(stp_dist / "boot.json.gz", stp_out / "boot.json.gz")
+    for p in sorted((stp_dist / "chunks").glob("*.json.gz")):
+        if not p.name.startswith("._"):
+            link(p, stp_out / "chunks" / p.name)
+    for p in sorted((stp_dist / "chunks" / "ru").glob("*.json.gz")):
+        if not p.name.startswith("._"):
+            link(p, stp_out / "chunks" / "ru" / p.name)
+    return write_release_manifest(out, "bseng", "bseng-stp-a1")
+
+
 STAGERS = {
     "_engine": stage_engine,
+    "bseng": stage_bseng,
     "tinybunny": stage_tinybunny,
     "slaytheprincess": stage_slaytheprincess,
     "va11halla": stage_va11halla,
