@@ -255,6 +255,8 @@ const hudPre = document.getElementById("hud-pre")
 
 let pauseTimer = 0
 let nwTimer = 0
+let skipMode = false
+const skipBtn = document.getElementById("btn-skip")
 const clearTimers = () => { clearTimeout(pauseTimer); clearTimeout(nwTimer); pauseTimer = nwTimer = 0 }
 
 const eng = (window.bsEngine = new BSEngine({
@@ -402,8 +404,6 @@ bootBar.remove()
 mark("ready")
 
 // Controls
-let skipMode = false
-const skipBtn = document.getElementById("btn-skip")
 const advance = () => {
   if (eng.current?.type === "say" || eng.current?.type === "pause") {
     clearTimers()
