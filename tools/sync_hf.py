@@ -270,6 +270,22 @@ def stage_omori(out: Path):
     return write_release_manifest(out, "omori", builds[-1])
 
 
+YAMAH_OUT = Path("/Volumes/Untitled/Operation_MWraith_King/web/out")
+
+
+def stage_youandmeandher(out: Path):
+    """YOU and ME and HER (Nitro+ Diesel on a Squirrel 2.2.4 wasm VM): only what web/out/build.json names —
+    the current boot pack, the content-addressed asset packs (a/) and the loose movies (m/, <video> with CORS)."""
+    cfg = json.loads((YAMAH_OUT / "build.json").read_text("utf-8"))
+    hf = YAMAH_OUT / "hf" / "youandmeandher"
+    link(hf / "b" / cfg["build"] / cfg["boot"], out / "b" / cfg["build"] / cfg["boot"])
+    for p in cfg["packs"]:
+        link(hf / "a" / p["n"], out / "a" / p["n"])
+    for rel in cfg["movies"].values():
+        link(hf / rel, out / rel)
+    return write_release_manifest(out, "youandmeandher", cfg["build"])
+
+
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "engine"
 ENGINE_V = "r3"
 
@@ -305,6 +321,7 @@ STAGERS = {
     "longlivethequeen": stage_llq,
     "thecoffinofandyandleyley": stage_tcoaal,
     "omori": stage_omori,
+    "youandmeandher": stage_youandmeandher,
 }
 
 

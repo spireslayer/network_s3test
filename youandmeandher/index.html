@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<title>YOU and ME and HER: a love story</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+#c{position:absolute;inset:0;margin:auto;width:min(100vw,calc(100vh*16/9));height:min(100vh,calc(100vw*9/16));display:block;touch-action:none}
+#bsload{position:fixed;left:0;right:0;bottom:0;height:3px;z-index:100;pointer-events:none}
+#bsbar{height:100%;width:0;background:#e03fa8;transition:width .1s linear}
+#bsnote{position:fixed;left:0;right:0;top:45%;text-align:center;color:#999;font:14px sans-serif;z-index:100;pointer-events:none}
+#bsgate{position:fixed;inset:0;z-index:200;display:none;align-items:center;justify-content:center;background:#0b0b0e;color:#ddd;font:15px/1.5 -apple-system,system-ui,sans-serif}
+#bsgate .box{max-width:460px;padding:28px;text-align:center}
+#bsgate h1{font:600 20px/1.3 -apple-system,system-ui,sans-serif;margin:0 0 14px;color:#fff;letter-spacing:.02em}
+#bsgate .b18{display:inline-block;border:2px solid #e03fa8;color:#e03fa8;border-radius:50%;width:46px;height:46px;line-height:46px;font-weight:700;margin-bottom:14px}
+#bsgate p{margin:6px 0;color:#aaa}
+#bsgate button{font:600 15px -apple-system,system-ui,sans-serif;border:0;border-radius:8px;padding:11px 20px;margin:16px 6px 0;cursor:pointer}
+#bsyes{background:#e03fa8;color:#fff}#bsno{background:#2a2a30;color:#bbb}
+</style>
+<script>window.BS_CFG={"build": "yamah-r1", "hf": "https://huggingface.co/buckets/nanohit1/branchstate/resolve/", "path": "youandmeandher/", "boot": {"n": "boot-a24de540dc.pak", "size": 732541}};</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="bsload"><div id="bsbar"></div></div><div id="bsnote"></div>
+<div id="bsgate"><div class="box">
+<div class="b18">18+</div>
+<h1>YOU and ME and HER: a love story</h1>
+<p>Игра содержит сцены насилия и откровенный контент для взрослых.</p>
+<p>This game contains violence and explicit adult content.</p>
+<button id="bsyes">Мне есть 18 · I am 18+</button><button id="bsno">Выйти · Leave</button>
+</div></div>
+<script>// Branchstate diagnostics HUD for the Diesel/Mware ports. Same contract as the other Branchstate games:
+// ⓘ button, F12 or \ on a keyboard, Copy JSON, window.bsReadLog(). Everything shown is measured by the
+// runtime itself (window.E): loader marks, pack transport counters, VM memory, textures, PCM, saves.
+(function () {
+  "use strict";
+  var C = window.BS_CFG || {}, MB = function (b) { return Math.round((b || 0) / 104857.6) / 10; };
+  var session = Math.random().toString(36).slice(2, 10), peak = { wasm: 0, tex: 0, pcm: 0, js: 0 }, samples = [], notice = "";
+  var lt = { n: 0, max: 0, ms: 0 };
+  try {
+    new PerformanceObserver(function (l) {
+      l.getEntries().forEach(function (e) { lt.n++; lt.ms += e.duration; if (e.duration > lt.max) lt.max = Math.round(e.duration); });
+    }).observe({ type: "longtask", buffered: true });
+  } catch (e) {}
+  var D = function () { return window.bsDiag || { marks: {}, errors: [] }; };
+  window.addEventListener("unhandledrejection", function (e) { D().errors.push("REJ: " + String(e.reason && e.reason.stack || e.reason).slice(0, 300)); });
+  var fps = 0, fc = 0, ft = performance.now(), gpuName = null;
+  function engine() { return window.E || null; }
+  function sample() {
+    var E = engine(), now = performance.now();
+    if (!E) return;
+    if (now - ft > 700) { fps = Math.round((E.frameNo - fc) * 1000 / (now - ft)); fc = E.frameNo; ft = now; }
+    var wasm = E.vm && E.vm.u8 ? E.vm.u8.byteLength : 0, tex = E.gfx ? E.gfx.texBytes : 0, pcm = E.sfx ? E.sfx.pcmBytes : 0;
+    var js = performance.memory ? performance.memory.usedJSHeapSize : 0;
+    peak.wasm = Math.max(peak.wasm, wasm); peak.tex = Math.max(peak.tex, tex); peak.pcm = Math.max(peak.pcm, pcm); peak.js = Math.max(peak.js, js);
+    samples.push([Math.round(now / 1000), MB(wasm), MB(tex), MB(pcm), MB(js), fps]);
+    if (samples.length > 400) samples.splice(0, 100);
+  }
+  function device() {
+    var E = engine(), gl = E && E.gfx && E.gfx.gl;
+    if (gl && gpuName === null) {
+      try { var x = gl.getExtension("WEBGL_debug_renderer_info"); gpuName = x ? String(gl.getParameter(x.UNMASKED_RENDERER_WEBGL)).slice(0, 90) : ""; } catch (e) { gpuName = ""; }
+    }
+    return {
+      gpu: gpuName, canvas: E && E.gfx ? [E.gfx.fw, E.gfx.fh] : null, viewport: [innerWidth, innerHeight, devicePixelRatio],
+      cores: navigator.hardwareConcurrency || null, memGB: navigator.deviceMemory || null,
+      net: navigator.connection ? navigator.connection.effectiveType + " " + navigator.connection.downlink + "Mb" + (navigator.connection.saveData ? " saveData" : "") : null,
+    };
+  }
+  var store = null;
+  function storage() {
+    if (!navigator.storage || !navigator.storage.estimate) return;
+    Promise.all([navigator.storage.estimate(), navigator.storage.persisted ? navigator.storage.persisted() : false,
+      window.caches ? caches.keys().then(function (ks) {
+        return Promise.all(ks.map(function (k) { return caches.open(k).then(function (c) { return c.keys(); }).then(function (r) { return [k, r.length]; }); }));
+      }) : []]).then(function (r) { store = { usedMB: MB(r[0].usage), quotaMB: MB(r[0].quota), persisted: r[1], caches: r[2] }; }).catch(function () {});
+  }
+  function snapshot() {
+    sample();
+    var d = D(), E = engine(), o = { session: session, game: document.title, build: C.build, boot: C.boot && C.boot.n, url: location.pathname + location.search,
+      at: new Date().toISOString(), browser: navigator.userAgent.slice(0, 180), device: device(), bootOrigin: d.origin, marks: d.marks,
+      fps: fps, longTasks: { n: lt.n, maxMs: lt.max, totalMs: Math.round(lt.ms) }, storage: store, errors: (d.errors || []).slice(-30) };
+    if (!E) return o;
+    var fs = E.fs, net = fs.net, ra = fs.stats ? fs.stats() : {}, saves = { files: 0, KB: 0 };
+    (E.store && E.store.keys ? E.store.keys() : []).forEach(function (k) { if (/^\/save\//.test(k)) { saves.files++; saves.KB += ((E.store.mem.get(k) || {}).length || 0) / 1024; } });
+    saves.KB = Math.round(saves.KB); saves.error = String(E.store && E.store.error || E.saveError || "") || null;
+    o.scene = { name: ra.scene, readAhead: ra, frame: E.frameNo, gameMs: Math.round(E.timeMs), pending: Array.from(E.pendingNames.keys()).slice(0, 6) };
+    o.memory = { wasmMB: MB(E.vm.u8.byteLength), wasmPeakMB: MB(peak.wasm), vmObjects: E.vm.objs.size, nodes: E.nodes.size,
+      texturesMB: MB(E.gfx.texBytes), texturesPeakMB: MB(peak.tex), textures: E.gfx.tex.size,
+      textUploadMB: MB(E.text && E.text.uploaded), textGpuClearMB: MB(E.text && E.text.cleared),
+      pcmMB: MB(E.sfx.pcmBytes), pcmPeakMB: MB(peak.pcm), streams: E.sfx.streams.size, playing: E.sfx.live.size,
+      jsMB: performance.memory ? MB(performance.memory.usedJSHeapSize) : null, jsPeakMB: MB(peak.js) };
+    o.network = { requests: net.stats.req, MB: MB(net.stats.bytes), cacheHits: net.stats.hits, merged: net.stats.merged, pruned: net.stats.pruned || 0,
+      queue: net.queue.length, active: net.active, gates: (E.gateLog || []).slice(-8) };
+    o.saves = saves; o.errors = o.errors.concat((E.errors || []).slice(-10), Array.from(E.unimpl ? E.unimpl.keys() : []).slice(0, 10));
+    o.samples = samples.slice(-150);
+    return o;
+  }
+  window.bsReadLog = snapshot;
+
+  var css = document.createElement("style");
+  css.textContent = "#bsdiag-btn{position:fixed;z-index:2147483000;top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));height:34px;min-width:34px;padding:0 9px;border-radius:8px;border:1px solid rgba(224,63,168,.32);background:rgba(10,6,10,.62);color:rgba(248,228,240,.88);font:600 15px/1 system-ui,-apple-system,sans-serif;cursor:pointer;opacity:.42;transition:opacity .15s,border-color .15s;-webkit-tap-highlight-color:transparent}" +
+    "#bsdiag-btn:hover,#bsdiag-btn:active{opacity:.96;border-color:rgba(224,63,168,.75)}" +
+    "#bsdiag{position:fixed;z-index:2147483001;top:calc(max(8px,env(safe-area-inset-top)) + 42px);right:max(8px,env(safe-area-inset-right));width:min(400px,calc(100vw - 16px));max-height:calc(100dvh - 60px);overflow:auto;box-sizing:border-box;padding:12px;border-radius:10px;background:rgba(10,6,10,.94);border:1px solid rgba(224,63,168,.38);color:#f0e0ea;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;-webkit-user-select:text;user-select:text;touch-action:pan-y}" +
+    "#bsdiag[hidden]{display:none}#bsdiag pre{margin:0 0 10px;white-space:pre-wrap;word-break:break-word;font:inherit}" +
+    "#bsdiag .a{display:flex;gap:8px;flex-wrap:wrap}#bsdiag button{border-radius:6px;border:1px solid rgba(224,63,168,.42);background:rgba(143,61,111,.2);color:#faeaf4;font:600 12px/1 system-ui,sans-serif;padding:7px 10px;cursor:pointer}" +
+    "#bsdiag button:hover{background:rgba(143,61,111,.42)}#bsdiag textarea{width:100%;height:150px;margin-top:8px;padding:6px;box-sizing:border-box;border-radius:6px;border:1px solid rgba(224,63,168,.28);background:#0a0408;color:#d6b6ca;font:11px/1.35 ui-monospace,monospace;resize:vertical}";
+  var btn = document.createElement("button"), panel = document.createElement("aside");
+  btn.id = "bsdiag-btn"; btn.type = "button"; btn.textContent = "ⓘ"; btn.title = "Диагностика (F12 / \\)"; btn.setAttribute("aria-label", "Диагностика");
+  panel.id = "bsdiag"; panel.hidden = true;
+  panel.innerHTML = "<pre></pre><div class=a><button type=button data-a=copy>Copy JSON</button><button type=button data-a=close>Close</button></div><textarea readonly hidden aria-label=\"Diagnostics JSON\"></textarea>";
+  var pre = panel.querySelector("pre"), ta = panel.querySelector("textarea");
+  // the runtime listens for keys on window: keys and clicks inside the HUD must not reach the game
+  [btn, panel].forEach(function (el) {
+    ["pointerdown", "pointerup", "pointermove", "mousedown", "mouseup", "touchstart", "touchmove", "touchend", "wheel", "keydown", "keyup", "contextmenu"].forEach(function (t) {
+      el.addEventListener(t, function (e) { e.stopPropagation(); }, { passive: true });
+    });
+  });
+  var ms = function (k) { var v = D().marks[k]; return v == null ? "–" : (v / 1000).toFixed(2) + "s"; };
+  function render() {
+    var s = snapshot(), m = s.memory, n = s.network, sc = s.scene, sv = s.saves, st = s.storage;
+    var lines = [
+      "Build:  " + s.build + " · " + (s.boot || "") + " (" + (s.bootOrigin || "…") + ")",
+      "Boot:   pack " + ms("boot-done") + " · 18+ " + ms("gate-passed") + " · frame " + ms("first-frame") + " · text " + ms("first-text"),
+      "Frame:  " + s.fps + " fps · long tasks " + s.longTasks.n + " (max " + s.longTasks.maxMs + "ms)" + (s.device.canvas ? " · " + s.device.canvas.join("×") : ""),
+    ];
+    if (m) lines.push(
+      "Scene:  " + (sc.name || "–") + " · game " + Math.round(sc.gameMs / 1000) + "s" + (sc.pending.length ? " · waits " + sc.pending.join(",") : ""),
+      "VM:     WASM " + m.wasmMB + " MiB (peak " + m.wasmPeakMB + ") · " + m.vmObjects + " objects · " + m.nodes + " nodes",
+      "GPU:    " + m.texturesMB + " MiB in " + m.textures + " textures (peak " + m.texturesPeakMB + ") · text " + m.textUploadMB + " MiB sent, " + m.textGpuClearMB + " cleared",
+      "Audio:  PCM " + m.pcmMB + " MiB (peak " + m.pcmPeakMB + ") · " + m.streams + " streamed · " + m.playing + " playing",
+      "JS:     " + (m.jsMB == null ? "n/a" : m.jsMB + " MiB (peak " + m.jsPeakMB + ")"),
+      "Net:    " + n.requests + " req · " + n.MB + " MiB · cache hits " + n.cacheHits + " · merged " + n.merged + " · queue " + n.queue + "/" + n.active,
+      "Ahead:  " + (sc.readAhead.filled || 0) + "/" + (sc.readAhead.of || 0) + " of scene · window " + MB(sc.readAhead.window) + " MiB",
+      "Saves:  " + sv.files + " files · " + sv.KB + " KB" + (sv.error ? " · ERR " + sv.error : ""));
+    lines.push("Cache:  " + (st ? st.usedMB + " MiB of " + Math.round(st.quotaMB / 1024) + " GiB" + (st.persisted ? " · persistent" : "") : "…"),
+      "Errors: " + s.errors.length + (s.errors.length ? " · " + String(s.errors[s.errors.length - 1]).slice(0, 140) : ""), notice);
+    pre.textContent = lines.filter(Boolean).join("\n");
+  }
+  var timer = 0;
+  function toggle() {
+    panel.hidden = !panel.hidden;
+    clearInterval(timer);
+    if (!panel.hidden) { storage(); render(); timer = setInterval(render, 1000); setTimeout(render, 300); }
+  }
+  btn.addEventListener("click", toggle);
+  panel.addEventListener("click", function (e) {
+    var a = e.target.getAttribute && e.target.getAttribute("data-a");
+    if (a === "close") toggle();
+    if (a === "copy") {
+      var text = JSON.stringify(snapshot(), null, 1), done = function (ok) { notice = ok ? "Copied JSON" : "Select JSON below"; render(); };
+      ta.value = text; ta.hidden = false;
+      (navigator.clipboard ? navigator.clipboard.writeText(text).then(function () { return true; }) : Promise.reject()).catch(function () {
+        ta.select(); try { return document.execCommand("copy"); } catch (e) { return false; }
+      }).then(done);
+    }
+  });
+  // F12 or \ (by physical key, so any layout), in the capture phase: the game never sees it
+  window.addEventListener("keydown", function (e) {
+    if ((e.code === "F12" || e.code === "Backslash" || e.key === "F12" || e.key === "\\") && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); e.stopImmediatePropagation(); toggle(); }
+  }, true);
+  function mount() { document.head.appendChild(css); document.body.appendChild(btn); document.body.appendChild(panel); }
+  if (document.body) mount(); else document.addEventListener("DOMContentLoaded", mount);
+  setInterval(function () { if (!document.hidden) sample(); }, 2000);
+})();
+</script>
+<script>// Branchstate inline loader for Diesel/Mware games.
+// boot pack = gzip( 'BSD1' u32 n, n x (u16 nameLen, name, u32 len), data... ) holding the runtime bundle, sq.wasm,
+// asset index, boot scripts, UI font and the Vorbis worker. Fetched HF-first (edge = this site as fallback),
+// resumed with Range on the other origin if it stalls, cached in Cache Storage per build (warm start = no boot bytes).
+(function () {
+  "use strict";
+  var C = window.BS_CFG, q = new URLSearchParams(location.search), t0 = performance.now();
+  var D = window.bsDiag = { marks: {}, errors: [], origin: null, build: C.build };
+  var mark = function (k) { if (!D.marks[k]) D.marks[k] = Math.round(performance.now() - t0); };
+  var bar = document.getElementById("bsbar"), note = document.getElementById("bsnote");
+  var HF = (q.get("hf") || C.hf).replace(/\/?$/, "/") + C.path;
+  var ORIG = { hf: HF + "b/" + C.build + "/", edge: "b/" + C.build + "/" };
+  var lastOrigin;
+  try { lastOrigin = localStorage.getItem("bs-yamah-origin"); } catch (e) {}
+  var order = (q.get("boot") || lastOrigin || "hf") === "edge" ? ["edge", "hf"] : ["hf", "edge"];
+  function say(s) { note.textContent = s; }
+  function fail(e) { D.errors.push(String(e && e.stack || e)); say("Ошибка загрузки / Load error: " + (e && e.message || e)); }
+  window.addEventListener("error", function (ev) { D.errors.push(String(ev.message)); });
+
+  // ---- boot pack: Cache Storage, else streamed from HF/edge with mid-stream failover ----
+  function fetchBoot() {
+    var key = new URL(ORIG.edge + C.boot.n, location.href).href;
+    var cacheP = self.caches ? caches.open("bs-yamah-boot").catch(function () { return null; }) : Promise.resolve(null);
+    return cacheP.then(function (cache) {
+      return (cache ? cache.match(key).catch(function () { return null; }) : Promise.resolve(null)).then(function (hit) {
+        if (hit) { D.origin = "cache"; mark("boot-cached"); return hit.arrayBuffer().then(function (b) { return new Uint8Array(b); }); }
+        return stream(C.boot.n, C.boot.size).then(function (buf) {
+          if (cache) cache.put(key, new Response(buf)).then(function () {
+            cache.keys().then(function (ks) { ks.forEach(function (r) { if (r.url !== key) cache.delete(r); }); });
+          }).catch(function () {});
+          return buf;
+        });
+      });
+    });
+  }
+  function stream(file, size) {
+    var out = new Uint8Array(size), got = 0, i = 0;
+    return new Promise(function (resolve, reject) {
+      (function attempt() {
+        var origin = order[i]; if (!origin) return reject(new Error("boot pack unavailable"));
+        var ctrl = new AbortController(), ts = performance.now(), first = 0, last = ts, why = "";
+        var watch = setInterval(function () {
+          var now = performance.now();
+          if (!first && now - ts > (origin === "hf" ? 3500 : 2500)) why = "no-bytes";
+          else if (first && now - last > 1500) why = "stall";
+          if (why && (order[i + 1] || now - last > 15000)) { clearInterval(watch); ctrl.abort(); }
+        }, 150);
+        var h = got ? { Range: "bytes=" + got + "-" } : {};
+        fetch(ORIG[origin] + file, { headers: h, signal: ctrl.signal, cache: got ? "no-store" : "default" }).then(function (res) {
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          if (res.status === 200) got = 0;
+          else if (res.status !== 206 || (res.headers.has("Content-Range") &&
+            res.headers.get("Content-Range").indexOf("bytes " + got + "-") !== 0)) throw new Error("bad boot range");
+          var rd = res.body.getReader();
+          return (function pump() {
+            return rd.read().then(function (r) {
+              if (r.done) return;
+              if (!first) { first = performance.now(); mark("boot-first-byte"); }
+              last = performance.now(); out.set(r.value, got); got += r.value.length;
+              bar.style.width = Math.min(100, got / size * 100).toFixed(1) + "%";
+              return pump();
+            });
+          })();
+        }).then(function () {
+          clearInterval(watch);
+          if (got !== size) throw new Error("short " + got + "/" + size);
+          D.origin = origin; mark("boot-done"); try { localStorage.setItem("bs-yamah-origin", origin); } catch (e) {}
+          resolve(out);
+        }).catch(function (e) { clearInterval(watch); D.errors.push(origin + ": " + (why || e.message)); i++; attempt(); });
+      })();
+    });
+  }
+  function gunzip(u8) { return new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer().then(function (b) { return new Uint8Array(b); }); }
+  function unpack(b) {
+    var dv = new DataView(b.buffer, b.byteOffset, b.byteLength), td = new TextDecoder();
+    if (td.decode(b.subarray(0, 4)) !== "BSD1") throw new Error("bad boot pack");
+    var n = dv.getUint32(4, true), p = 8, names = [], lens = [], files = new Map();
+    for (var i = 0; i < n; i++) { var l = dv.getUint16(p, true); names.push(td.decode(b.subarray(p + 2, p + 2 + l))); lens.push(dv.getUint32(p + 2 + l, true)); p += 6 + l; }
+    for (i = 0; i < n; i++) { files.set(names[i], b.subarray(p, p + lens[i])); p += lens[i]; }
+    return files;
+  }
+
+  // ---- 18+ gate (also the user gesture that unlocks audio) ----
+  var gate = new Promise(function (resolve) {
+    var ok = false; try { ok = localStorage.getItem("bs-age18") === "1"; } catch (e) {}
+    var el = document.getElementById("bsgate");
+    if (ok || q.has("noage")) { el.remove(); return resolve(false); }
+    el.style.display = "flex";
+    document.getElementById("bsyes").onclick = function () { try { localStorage.setItem("bs-age18", "1"); } catch (e) {} el.remove(); resolve(true); };
+    document.getElementById("bsno").onclick = function () { location.href = "../"; };
+  });
+
+  // The runtime, VM and boot scripts start behind the age gate; only the game clock waits for the answer.
+  var bootP = fetchBoot().then(gunzip).then(unpack);
+  bootP.then(function (files) {
+    mark("boot-unpacked"); say("");
+    // Compile the VM while the runtime script loads and the save store opens.
+    files.set("sq.wasm", WebAssembly.compile(files.get("sq.wasm")));
+    var js = URL.createObjectURL(new Blob([files.get("rt.js")], { type: "text/javascript" }));
+    return new Promise(function (res, rej) { var s = document.createElement("script"); s.src = js; s.onload = res; s.onerror = rej; document.head.appendChild(s); }).then(function () { mark("rt-loaded"); return files; });
+  }).then(function (files) {
+    var B = window.BSD, index = JSON.parse(new TextDecoder().decode(files.get("index.json")));
+    var boot = new Map(); files.forEach(function (v, k) { if (k.indexOf("media/") === 0 || k === "setting.ini") boot.set(k, v); });
+    var net = new B.Net({ base: HF, packs: index.packs, cacheName: "bs-yamah-a1", log: function (s) { D.errors.push(s); } });
+    var fs = B.makePackFS(index, net, boot); D.net = net.stats;
+    var stb = function () { return fs.load("web/stbvorbis.js").then(function (b) { return URL.createObjectURL(new Blob([b], { type: "text/javascript" })); }); };
+    for (var k in index.movies) index.movies[k] = HF + index.movies[k];
+    var canvas = document.getElementById("c");
+    return B.openStore("bs-yamah", { deferSlots: true }).then(function (store) {
+      mark("engine-start");
+      var logs = D.log = [];
+      return B.start({ canvas: canvas, wasm: files.get("sq.wasm"), fs: fs, store: store, audio: { stbvorbisUrl: stb }, go: gate.then(function () { mark("gate-passed"); }),
+        log: function (s) { logs.push(s); if (logs.length > 400) logs.splice(0, 200); if (q.has("log")) console.log(s); },
+        onFrame: function (E) {
+          if (!D.marks["first-frame"] && E.gfx.stats && E.gfx.stats.draws) { mark("first-frame"); var l = document.getElementById("bsload"); l && l.remove(); }
+          if (!D.marks["first-text"] && (E.frameNo & 15) === 0) E.nodes.forEach(function (n) { if (n.kind === "SQText" && n.created && !n.erase && /[A-Za-z]/.test(n.plain || "")) mark("first-text"); });
+        } });
+    });
+  }).then(function (E) { window.E = E; mark("engine-running"); }).catch(fail);
+})();
+</script>
+</body>
+</html>
