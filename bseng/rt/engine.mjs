@@ -154,6 +154,7 @@ export class BSEngine {
     this.activeChunkId = null
 
     this.layers = new Map(this.layerOrder.map((l) => [l, []]))
+    this.layerTransforms = new Map() // layerName -> { at, atl, startMs } for `show layer` / `camera`
     this.tagLayer = new Map() // Ren'Py sticky tag -> layer tracking
     this.activeScreens.clear()
     this.overlayText = null
@@ -287,8 +288,79 @@ export class BSEngine {
         self.onScreen("run", action?.raw || String(action || ""), {})
         return null
       },
+      "_": ([s = ""]) => self.localizeUi(String(s ?? "")),
+      "__": ([s = ""]) => self.localizeUi(String(s ?? "")),
+      "renpy.translate_string": ([s = ""]) => self.localizeUi(String(s ?? "")),
       "renpy.quit": () => {
         self.onScreen("quit", null, {})
+        return null
+      },
+      "renpy.input": ([promptTxt = "", defaultVal = ""]) => {
+        if (typeof window !== "undefined" && typeof window.prompt === "function" && !navigator.webdriver) {
+          const ans = window.prompt(String(promptTxt || ""), String(defaultVal || ""))
+          return ans != null ? ans : String(defaultVal || "")
+        }
+        return String(defaultVal || "Player")
+      },
+      "renpy.block_rollback": () => null,
+      "renpy.fix_rollback": () => null,
+      "renpy.checkpoint": () => null,
+      "renpy.pause": ([dur = null]) => {
+        if (dur === null || dur === undefined) {
+          self._pendingPause = { dur: null }
+        } else {
+          const n = Number(dur)
+          if (Number.isFinite(n) && n >= 0.35) self._pendingPause = { dur: Math.min(n, 12.0) }
+        }
+        return null
+      },
+      "renpy.jump": ([label]) => {
+        if (label && Object.hasOwn(self.boot.labels, String(label))) {
+          self._pendingJump = self.boot.labels[String(label)]
+        }
+        return null
+      },
+      "renpy.show": ([name, at_list = null, layer = "master"]) => {
+        if (name) {
+          const parts = Array.isArray(name) ? name.map(String) : String(name).trim().split(/\s+/)
+          self._applyVisualOp({ op: "show", name: parts, at: Array.isArray(at_list) ? at_list : [], layer: String(layer || "master") }, self.chunks.get(self.activeChunkId))
+        }
+        return null
+      },
+      "renpy.hide": ([name, layer = "master"]) => {
+        if (name) {
+          const parts = Array.isArray(name) ? name.map(String) : String(name).trim().split(/\s+/)
+          self._applyVisualOp({ op: "hide", name: parts, layer: String(layer || "master") }, self.chunks.get(self.activeChunkId))
+        }
+        return null
+      },
+      "renpy.music.set_volume": ([vol = 1, delay = 0, ch = "music"]) => {
+        self.audio?.setVolume(String(ch || "music"), Number(vol) || 0, Number(delay) || 0)
+        return null
+      },
+      "renpy.music.play": ([fn, ch = "music"]) => {
+        const list = Array.isArray(fn) ? fn : [fn]
+        const coords = list.map((f) => self._findAsset(f, self.chunks.get(self.activeChunkId))).filter(Boolean)
+        if (coords.length) self.audio?.play(String(ch || "music"), coords, {})
+        return null
+      },
+      "renpy.music.stop": ([ch = "music", fadeout = 0]) => {
+        self.audio?.stop(String(ch || "music"), Number(fadeout) || 0)
+        return null
+      },
+      "renpy.music.get_playing": ([ch = "music"]) => {
+        const st = self.audio?.channels?.get(String(ch || "music"))
+        return st && st.playing ? (Array.isArray(st.coord) ? String(st.coord[0]) : String(st.coord || "")) : null
+      },
+      "renpy.notify": ([msg = ""]) => {
+        if (msg) self.onScreen("notify", String(msg), {})
+        return null
+      },
+      "narrator.add_history": ([kind, who, what]) => {
+        if (what) {
+          self.backlog.push({ pc: self.vm.s.pc, who: who || "", color: null, rawWhat: String(what) })
+          if (self.backlog.length > 200) self.backlog.shift()
+        }
         return null
       },
       "achievement.grant": ([id]) => {
@@ -607,8 +679,8 @@ export class BSEngine {
         }
 
         let whoName = null
-        let whoColor = "#ffffff"
-        let whatColor = "#ffffff"
+        let whoColor = null
+        let whatColor = null
         let outline = null
         let whatOutlines = null
         let whoOutlines = null
@@ -635,8 +707,8 @@ export class BSEngine {
         } else {
           const ch = whoKey ? this.boot.characters[whoKey] : null
           whoName = ch ? ch.name : whoKey
-          whoColor = normHex(ch?.color || ch?.who_color) || "#ffffff"
-          whatColor = normHex(ch?.what_color) || "#ffffff"
+          whoColor = normHex(ch?.color || ch?.who_color) || null
+          whatColor = normHex(ch?.what_color) || null
           outline = ch?.outline || null
           whatOutlines = ch?.what_outlines || null
           whoOutlines = ch?.who_outlines || null
@@ -771,16 +843,46 @@ export class BSEngine {
           break
         case "if":
           for (const [cond, target] of x) {
-            if (truth(vm.expr(cond))) {
-              dst = target
-              break
+            try {
+              if (truth(vm.expr(cond))) {
+                dst = target
+                break
+              }
+            } catch {
+              this.stats.barriersHit++
             }
           }
           break
-        case "block":
-          this.stats.barriersHit++
+        case "block": {
+          const ir = chunk.py_ir?.[String(pc)]
+          this._pendingPause = null
+          this._pendingJump = null
+          if (Array.isArray(ir) && vm.pyExec) {
+            try {
+              vm.pyExec.execBlock(ir)
+              vm.trace.pyIrBlocks++
+            } catch {
+              this.stats.barriersHit++
+            }
+          } else {
+            this.stats.barriersHit++
+          }
+          if (this._pendingJump !== null) {
+            dst = this._pendingJump
+            this._pendingJump = null
+            break
+          }
+          if (this._pendingPause !== null) {
+            const pRec = this._pendingPause
+            this._pendingPause = null
+            s.pc = next
+            this.current = { type: "pause", pc, chunk: cid, dur: pRec.dur }
+            this.onState(this.current)
+            return this.current
+          }
           dst = next
           break
+        }
         default:
           break
       }
@@ -929,6 +1031,15 @@ export class BSEngine {
   }
 
   _applyVisualOp(vop, chunk) {
+    if (vop.op === "showlayer" || vop.op === "camera") {
+      const layerName = vop.layer || "master"
+      if (vop.atl || (vop.at && vop.at.length)) {
+        this.layerTransforms.set(layerName, { at: vop.at || [], atl: vop.atl || null, startMs: performance.now() })
+      } else {
+        this.layerTransforms.delete(layerName)
+      }
+      return
+    }
     if (vop.op === "show_screen") {
       const screenArgs = vop.args?.length ? { _args: vop.args } : {}
       if (vop.screen && vop.screen !== "keymap_screen") this.activeScreens.set(vop.screen, screenArgs)
@@ -1078,14 +1189,23 @@ export class BSEngine {
       inlineAtl,
       inheritedProps: inheritedProps || null,
       startMs: startMs != null ? startMs : performance.now(),
+      _needsAnimSync: startMs == null,
     }
     const chunk = this.chunks.get(chunkId)
     if (chunk) {
       const res = this._resolveImage(name, 0, chunk)
-      if (res?.kind === "image" && res.coord) this.stage?.preload(res.coord, 0)
-      else if (res?.kind === "movie" && res.coord) this.stage?.preloadMovie(res.coord, res.loop)
+      this._preloadResolved(res, 0)
     }
     return item
+  }
+
+  _preloadResolved(res, priority = 1) {
+    if (!res || !this.stage) return
+    if (res.kind === "image" && res.coord) this.stage.preload(res.coord, priority)
+    else if (res.kind === "movie" && res.coord) this.stage.preloadMovie(res.coord, res.loop)
+    else if (res.kind === "composite" && Array.isArray(res.children)) {
+      for (const ch of res.children) this._preloadResolved(ch.item, priority)
+    }
   }
 
   _findImageSpec(name, preferredChunk) {
@@ -1259,6 +1379,51 @@ export class BSEngine {
       }
       return null
     }
+    if (spec.kind === "composite") {
+      const layers = spec.layers || []
+      const children = []
+      for (let i = 0; i + 1 < layers.length; i += 2) {
+        const pos = Array.isArray(layers[i]) ? layers[i] : [0, 0]
+        const childSpec = layers[i + 1]
+        if (typeof childSpec !== "string") continue
+        const sub = this._resolveImage(childSpec, elapsedMs, owner, depth + 1)
+        if (sub) children.push({ x: Number(pos[0]) || 0, y: Number(pos[1]) || 0, item: sub })
+      }
+      if (!children.length) return null
+      return { kind: "composite", size: Array.isArray(spec.size) ? spec.size : null, children }
+    }
+    if (spec.kind === "scale") {
+      const sub = this._resolveImage(spec.src, elapsedMs, owner, depth + 1)
+      if (!sub) return null
+      if (Array.isArray(spec.size) && spec.size.length === 2) sub.explicitSize = spec.size
+      else if (Array.isArray(spec.factor)) {
+        sub.extraProps = Object.assign({}, sub.extraProps, { xzoom: spec.factor[0], yzoom: spec.factor[1] ?? spec.factor[0] })
+      }
+      return sub
+    }
+    if (spec.kind === "flip") {
+      const sub = this._resolveImage(spec.src, elapsedMs, owner, depth + 1)
+      if (!sub) return null
+      sub.extraProps = Object.assign({}, sub.extraProps, {
+        ...(spec.h ? { xzoom: -1 } : null),
+        ...(spec.v ? { yzoom: -1 } : null),
+      })
+      return sub
+    }
+    if (spec.kind === "alpha") {
+      const sub = this._resolveImage(spec.src, elapsedMs, owner, depth + 1)
+      if (!sub) return null
+      sub.extraProps = Object.assign({}, sub.extraProps, { alpha: spec.alpha })
+      return sub
+    }
+    if (spec.kind === "transform") {
+      const sub = this._resolveImage(spec.src, elapsedMs, owner, depth + 1)
+      if (!sub) return null
+      if (spec.props && typeof spec.props === "object") {
+        sub.extraProps = Object.assign({}, sub.extraProps, spec.props)
+      }
+      return sub
+    }
     if (spec.kind === "at") {
       const sub = this._resolveImage(spec.src, elapsedMs, owner, depth + 1)
       const tfList = Array.isArray(spec.transforms) ? spec.transforms : spec.transform ? [spec.transform] : []
@@ -1327,6 +1492,40 @@ export class BSEngine {
   }
 
   _startLoop() {
+    if (this.stage) {
+      this.stage.onSceneCommit = (nowMs) => {
+        for (const list of this.layers.values()) {
+          for (const it of list) {
+            if (it._needsAnimSync) {
+              it.startMs = nowMs
+              it._needsAnimSync = false
+            }
+          }
+        }
+      }
+    }
+    const pushResolved = (drawList, res, mergedProps, shader, uniforms, parallax, compBox = null, compOff = null) => {
+      if (!res) return
+      if (res.kind === "composite" && Array.isArray(res.children)) {
+        const box = res.size || compBox
+        for (const ch of res.children) {
+          const ox = (compOff ? compOff[0] : 0) + (ch.x || 0)
+          const oy = (compOff ? compOff[1] : 0) + (ch.y || 0)
+          const subProps = ch.item.extraProps ? Object.assign({}, mergedProps, ch.item.extraProps) : mergedProps
+          pushResolved(drawList, ch.item, subProps, shader || ch.item.shader || null, Object.assign({}, uniforms, ch.item.uniforms || {}), parallax, box, [ox, oy])
+        }
+        return
+      }
+      drawList.push({
+        ...res,
+        props: mergedProps,
+        shader: shader || res.shader || null,
+        uniforms,
+        parallax,
+        ...(compBox ? { compositeBox: compBox } : null),
+        ...(compOff ? { compositeOffset: compOff } : null),
+      })
+    }
     const tick = (now) => {
       const drawList = []
       if (this.backdropOverride && this.backdropOverride.length) {
@@ -1338,21 +1537,24 @@ export class BSEngine {
           const list = this.layers.get(layerName)
           if (!list || !list.length) continue
           const parallax = parallaxOn ? this.parallaxMap[layerName] || 0 : 0
+          const ltfRec = this.layerTransforms.get(layerName)
+          const ltf = ltfRec ? this._evalTransformProps(ltfRec.at, ltfRec.atl, Math.max(0, now - ltfRec.startMs)) : null
           for (const it of list) {
             const ch = this.chunks.get(it.chunkId)
-            const elapsed = now - it.startMs
+            const elapsed = it._needsAnimSync ? 0 : Math.max(0, now - it.startMs)
             const res = this._resolveImage(it.name, elapsed, ch)
             if (!res) continue
             const tf = this._evalTransformProps(it.at, it.inlineAtl, elapsed, it.inheritedProps)
             const mergedProps = Object.assign({}, res.extraProps || {}, tf.props)
-            const mergedUniforms = Object.assign({}, res.uniforms || {}, tf.uniforms)
-            drawList.push({
-              ...res,
-              props: mergedProps,
-              shader: tf.shader || res.shader || null,
-              uniforms: mergedUniforms,
-              parallax,
-            })
+            if (ltf?.props) {
+              if (typeof ltf.props.zoom === "number") mergedProps.zoom = (mergedProps.zoom ?? 1) * ltf.props.zoom
+              if (typeof ltf.props.xoffset === "number") mergedProps.xoffset = (mergedProps.xoffset || 0) + ltf.props.xoffset
+              if (typeof ltf.props.yoffset === "number") mergedProps.yoffset = (mergedProps.yoffset || 0) + ltf.props.yoffset
+              if (typeof ltf.props.alpha === "number") mergedProps.alpha = (mergedProps.alpha ?? 1) * ltf.props.alpha
+              if (typeof ltf.props.blur === "number") mergedProps.blur = Math.max(mergedProps.blur || 0, ltf.props.blur)
+            }
+            const mergedUniforms = Object.assign({}, res.uniforms || {}, tf.uniforms, ltf?.uniforms || {})
+            pushResolved(drawList, res, mergedProps, tf.shader || ltf?.shader || res.shader || null, mergedUniforms, parallax)
           }
         }
       }

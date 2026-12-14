@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Milk outside a bag of milk — bs_engine</title>
+<link rel="stylesheet" href="../rt/player.css">
+</head>
+<body>
+<div id="stage-outer">
+  <div id="wrap">
+    <canvas id="c"></canvas>
+    <div id="screen-root"></div>
+  </div>
+</div>
+
+<div id="host-chrome">
+  <a class="hc-btn" href="../../" title="Back to Branchstate">← <span class="hc-tag">bseng</span></a>
+  <button class="hc-btn" id="btn-fs" title="Fullscreen">⛶</button>
+  <button class="hc-btn" id="btn-hud" title="Diagnostics (F12 / \)">ⓘ</button>
+</div>
+
+<div id="boot-bar">
+  <div id="boot-title">MILK OUTSIDE A BAG OF MILK</div>
+  <div id="boot-track"><div id="boot-fill"></div></div>
+  <div id="boot-sub">Loading native bs_engine runtime…</div>
+</div>
+
+<div id="hud"></div>
+
+<div id="rotate-hint" class="show">
+  <div style="font-size:20px">Rotate to landscape for best framing</div>
+  <button id="rotate-dismiss">Continue anyway</button>
+</div>
+
+<script type="module">
+import * as hfTransport from "../../lib/hf-transport.js"
+import { bootGame } from "../rt/player_app.mjs"
+
+bootGame({
+  game: "milkoutside",
+  title: "Milk outside a bag of milk",
+  build: "bseng-milkoutside-v1",
+  hfTransport,
+  mediaSubpath: "milkoutside/",
+  bsengSubpath: "bseng/milkoutside/",
+  defaultLang: "ru",
+  defaultChunk: "ch_01",
+  prewarmPacks: ["media/audio.bin", "media/art.bin"],
+})
+</script>
+</body>
+</html>

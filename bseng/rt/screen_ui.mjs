@@ -252,51 +252,117 @@ export class ScreenUI {
 
   _preloadPrimaryFonts() {
     const gui = this._activeGui()
-    if (gui.text_font) this._fontFamilyFor(gui.text_font)
-    if (gui.interface_text_font) this._fontFamilyFor(gui.interface_text_font)
-    if (gui.name_text_font) this._fontFamilyFor(gui.name_text_font)
-    this._fontFamilyFor("DejaVuSans.ttf")
-    this._fontFamilyFor("gui/fonts/AmaticSC-Bold.ttf")
-    // Background-preload spooky/character display fonts during menu idle so red/big lines NEVER FOUC!
+    const primary = new Set()
+    for (const k of ["text_font", "interface_text_font", "name_text_font", "system_font", "glyph_font"]) {
+      if (gui[k]) primary.add(gui[k])
+    }
+    const styles = this.ui?.styles || {}
+    for (const sn of ["default", "say_dialogue", "say_label", "button_text", "navigation_button_text", "main_menu_button_text"]) {
+      if (styles[sn]?.font) primary.add(styles[sn].font)
+    }
+    for (const f of primary) this._fontFamilyFor(f)
+    // Background-preload secondary fonts from styles & langOverrides during menu idle so custom fonts NEVER FOUC
     setTimeout(() => {
-      if (this.engine.lang === "ru") {
-        this._fontFamilyFor("gui/fonts/eastseadokdocyrillic.otf")
-      } else {
-        this._fontFamilyFor("gui/fonts/EastSeaDokdo-Regular.ttf")
+      const secondary = new Set()
+      for (const st of Object.values(this.ui?.styles || {})) {
+        if (st && typeof st.font === "string" && !primary.has(st.font)) secondary.add(st.font)
       }
-    }, 650)
+      const lang = this._langKey()
+      const lOv = lang ? this.ui?.langOverrides?.[lang] : null
+      if (lOv?.gui) {
+        for (const v of Object.values(lOv.gui)) {
+          if (typeof v === "string" && /\.(ttf|otf|woff2?)$/i.test(v)) secondary.add(v)
+        }
+      }
+      if (lOv?.styles) {
+        for (const st of Object.values(lOv.styles)) {
+          if (st && typeof st.font === "string") secondary.add(st.font)
+        }
+      }
+      let n = 0
+      for (const f of secondary) {
+        if (n++ >= 12) break
+        this._fontFamilyFor(f)
+      }
+    }, 500)
+  }
+
+  _collectScreenAssets(screenName, out = new Set(), visited = new Set()) {
+    if (!screenName || visited.has(screenName)) return out
+    visited.add(screenName)
+    const scr = this.ui?.screens?.[screenName]
+    if (!scr) return out
+    const addMaybe = (tpl) => {
+      if (!tpl) return
+      if (typeof tpl === "string") {
+        if (tpl.startsWith("#")) return
+        for (const st of ["idle", "hover", "selected_idle"]) {
+          const hit = this._resolveAutoImage(tpl, st)
+          if (hit) out.add(hit)
+        }
+      } else if (tpl.__frame__) {
+        addMaybe(tpl.__frame__)
+      }
+    }
+    const walk = (nodes) => {
+      for (const node of nodes || []) {
+        if (!node) continue
+        if (node.op === "use" && node.t) {
+          this._collectScreenAssets(node.t, out, visited)
+          if (node.c) walk(node.c)
+        } else if (node.op === "if") {
+          for (const [, body] of node.b || []) walk(body)
+        } else if (node.op === "for" || node.op === "block") {
+          walk(node.c)
+        } else if (node.op === "disp") {
+          const kw = node.kw || {}
+          for (const k of ["background", "foreground", "auto", "idle", "hover", "selected_idle", "selected_hover"]) {
+            const v = kw[k]
+            if (Array.isArray(v) && v[0] === "lit" && typeof v[1] === "string") addMaybe(v[1])
+          }
+          if (node.k === "add" && Array.isArray(node.p?.[0]) && node.p[0][0] === "lit" && typeof node.p[0][1] === "string") {
+            addMaybe(node.p[0][1])
+          }
+          const stName = (Array.isArray(kw.style) && kw.style[0] === "lit" ? kw.style[1] : null) || node.s
+          if (stName && this.ui?.styles?.[stName]) {
+            const st = this.ui.styles[stName]
+            addMaybe(st.background)
+            addMaybe(st.foreground)
+          }
+          if (node.c) walk(node.c)
+        }
+      }
+    }
+    walk(scr.c)
+    return out
   }
 
   warmUiAssets() {
     if (this._uiWarmed) return
     this._uiWarmed = true
-    const warm = [
-      "gui/choices_backdrop.png",
-      "gui/overlay/game_menu.png",
-      "gui/button/slot_idle_background.png",
-      "gui/button/slot_hover_background.png",
-      "gui/button/radio_foreground.png",
-      "gui/button/radio_selected_foreground.png",
-      "gui/button/check_foreground.png",
-      "gui/button/check_selected_foreground.png",
-      "gui/slider/horizontal_idle_bar.png",
-      "gui/slider/horizontal_hover_bar.png",
-      "gui/slider/horizontal_idle_thumb.png",
-      "gui/slider/horizontal_hover_thumb.png",
-      "gui/scrollbar/vertical_idle_bar.png",
-      "gui/scrollbar/vertical_idle_thumb.png",
-      "gui/Quick Menu/auto_eng_idle.png",
-      "gui/Quick Menu/auto_eng_hover.png",
-      "gui/Quick Menu/skip_eng_idle.png",
-      "gui/Quick Menu/skip_eng_hover.png",
-      "gui/Quick Menu/journal_idle.png",
-      "gui/Quick Menu/journal_hover.png",
-      "gui/Quick Menu/save_idle.png",
-      "gui/Quick Menu/save_hover.png",
-      "gui/Quick Menu/options_idle.png",
-      "gui/Quick Menu/options_hover.png",
-    ]
-    for (const p of warm) this._getImgUrl(p, () => {})
+    const warm = new Set()
+    // Automatically discover ALL UI textures, frames, sliders, scrollbars, and buttons from compiled styles & screens
+    for (const st of Object.values(this.ui?.styles || {})) {
+      if (!st || typeof st !== "object") continue
+      for (const k of ["background", "foreground", "base_bar", "left_bar", "right_bar", "thumb"]) {
+        const v = st[k]
+        const tpl = typeof v === "string" ? v : v?.__frame__
+        if (tpl && !tpl.startsWith("#")) {
+          for (const state of ["idle", "hover", "selected_idle"]) {
+            const hit = this._resolveAutoImage(tpl, state)
+            if (hit) warm.add(hit)
+          }
+        }
+      }
+    }
+    for (const sn of ["main_menu", "game_menu", "navigation", "quick_menu", "say", "choice", "preferences", "save", "load", "history", "confirm"]) {
+      this._collectScreenAssets(sn, warm)
+    }
+    let count = 0
+    for (const p of warm) {
+      if (count++ >= 64) break
+      this._getImgUrl(p, () => {})
+    }
   }
 
   _syncCursor() {
@@ -358,20 +424,24 @@ export class ScreenUI {
     this.imgUrls.set(low, null)
     if (!this.imgPromises.has(low)) {
       const p = Promise.resolve(this.fetchAsset(coord))
-        .then((blob) => {
-          const url = URL.createObjectURL(blob)
-          this.imgUrls.set(low, url)
-          // Measure natural pixel size so mobile-art 0.5x GUI sprites scale cleanly
-          const img = new Image()
-          img.onload = () => {
-            const scale = this.engine.stage?.packScale?.(coord) || 1
-            this.imgDims.set(low, [img.naturalWidth * scale, img.naturalHeight * scale])
-            if (onReady) onReady(url)
-            else this.render()
-          }
-          img.src = url
-          return url
-        })
+        .then(
+          (blob) =>
+            new Promise((resolve) => {
+              const url = URL.createObjectURL(blob)
+              this.imgUrls.set(low, url)
+              // Measure natural pixel size & decode bitmap so modal backgrounds & hover icons never flash or squash
+              const img = new Image()
+              img.onload = () => {
+                const scale = this.engine.stage?.packScale?.(coord) || 1
+                this.imgDims.set(low, [img.naturalWidth * scale, img.naturalHeight * scale])
+                if (onReady) onReady(url)
+                else this.render()
+                resolve(url)
+              }
+              img.onerror = () => resolve(url)
+              img.src = url
+            }),
+        )
         .catch(() => {
           this.imgUrls.set(low, "")
           return ""
@@ -379,6 +449,24 @@ export class ScreenUI {
       this.imgPromises.set(low, p)
     }
     return null
+  }
+
+  async _waitScreenAssets(screenName, maxMs = 150) {
+    const assets = this._collectScreenAssets(screenName)
+    if (!assets.size) return
+    const pending = []
+    for (const p of assets) {
+      const low = String(p).toLowerCase()
+      if (this.imgUrls.get(low)) continue
+      this._getImgUrl(p, () => {})
+      const pr = this.imgPromises.get(low)
+      if (pr) pending.push(pr)
+    }
+    if (!pending.length) return
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise((r) => setTimeout(r, maxMs)),
+    ])
   }
 
   _resolveAutoImage(tpl, state = "idle") {
@@ -423,7 +511,7 @@ export class ScreenUI {
     this.render()
   }
 
-  openScreen(name) {
+  async openScreen(name) {
     this.stopAuto()
     this.stopSkip()
     if (name === "save") this.fileMode = "save"
@@ -432,6 +520,8 @@ export class ScreenUI {
       this.showMainMenu()
       return
     }
+    // Decode modal background/overlay assets briefly before painting text so backgrounds never lag behind text
+    await this._waitScreenAssets(name, 160)
     const idx = this.menuStack.indexOf(name)
     if (idx >= 0) this.menuStack.splice(idx, 1)
     this.menuStack.push(name)
@@ -510,7 +600,7 @@ export class ScreenUI {
           parallax: 0,
         })
       }
-      this.engine.backdropOverride = items
+      this.engine.backdropOverride = items.length ? items : null
     } else if (top === "language_select_menu") {
       const bgCoord = this.engine.findUiAsset("images/_sprites/special/farback quiet p.png")
       const distTf = this.ui.transforms?.distortion?.static || {}
@@ -806,6 +896,12 @@ export class ScreenUI {
       const [slot] = evalArgs()
       const key = `${this.filePage}-${slot}`
       return this.engine.saveSlots[key]?.desc || ""
+    }
+    // Dispatch game-defined `init python` helper functions (e.g. `translated_file_name`) via Semantic Python IR!
+    if (this.engine?.boot?.pyIrFunctions?.[fname] && this.engine.vm?.pyExec) {
+      try {
+        return this.engine.vm.pyExec.callFunc(fname, evalArgs(), evalKw())
+      } catch {}
     }
     // Screen Actions (returned as declarative descriptors and executed on click/event)
     return { __action__: fname, args: evalArgs(), kw: evalKw() }
@@ -1119,7 +1215,10 @@ export class ScreenUI {
     if (e.key === "Escape") {
       e.preventDefault()
       if (this.inGameMenu()) this.closeTopScreen()
-      else if (!this.engine.inMainMenu) this.openScreen("preferences")
+      else if (!this.engine.inMainMenu) {
+        const qm = this.ui?.screens?.quick_menu
+        this.openScreen(qm && (qm.modal?.[1] || qm.tag === "menu") ? "quick_menu" : "preferences")
+      }
       return
     }
     if (this.inGameMenu()) return
@@ -1175,7 +1274,12 @@ export class ScreenUI {
     if (st.bottom_margin != null) el.style.marginBottom = st.bottom_margin + "px"
 
     this.layoutTrace.placementCalls++
-    const hasPos = st.xpos != null || st.ypos != null || st.xalign != null || st.yalign != null
+    // Unpack Ren'Py shorthand tuples: pos=(x, y), anchor=(ax, ay), align=(ax, ay)
+    const stXpos = st.xpos ?? (Array.isArray(st.pos) ? st.pos[0] : null)
+    const stYpos = st.ypos ?? (Array.isArray(st.pos) ? st.pos[1] : null)
+    const stXanchor = st.xanchor ?? (Array.isArray(st.anchor) ? st.anchor[0] : null)
+    const stYanchor = st.yanchor ?? (Array.isArray(st.anchor) ? st.anchor[1] : null)
+    const hasPos = stXpos != null || stYpos != null || st.xalign != null || st.yalign != null || Array.isArray(st.align)
     if (parentLayout === "viewport") {
       // Ren'Py Viewport places its direct child at (0, 0) of the scrollable area, ignoring xpos/ypos.
       el.style.position = "relative"
@@ -1184,15 +1288,15 @@ export class ScreenUI {
       el.style.position = "absolute"
       const xalign = st.xalign ?? (Array.isArray(st.align) ? st.align[0] : null)
       const yalign = st.yalign ?? (Array.isArray(st.align) ? st.align[1] : null)
-      const xanchor = st.xanchor ?? xalign ?? 0
-      const yanchor = st.yanchor ?? yalign ?? 0
-      const hasX = st.xpos != null || xalign != null
-      const hasY = st.ypos != null || yalign != null
+      const xanchor = stXanchor ?? xalign ?? 0
+      const yanchor = stYanchor ?? yalign ?? 0
+      const hasX = stXpos != null || xalign != null
+      const hasY = stYpos != null || yalign != null
 
       let tx = 0
       let ty = 0
       if (hasX) {
-        const xp = st.xpos != null ? st.xpos : xalign
+        const xp = stXpos != null ? stXpos : xalign
         if (Math.abs(xp) <= 1.0 && xp !== 0) el.style.left = (xp * 100).toFixed(4) + "%"
         else el.style.left = xp + "px"
         tx = -(xanchor * 100)
@@ -1200,7 +1304,7 @@ export class ScreenUI {
         el.style.left = "0px"
       }
       if (hasY) {
-        const yp = st.ypos != null ? st.ypos : yalign
+        const yp = stYpos != null ? stYpos : yalign
         if (Math.abs(yp) <= 1.0 && yp !== 0) el.style.top = (yp * 100).toFixed(4) + "%"
         else el.style.top = yp + "px"
         ty = -(yanchor * 100)
@@ -1268,9 +1372,21 @@ export class ScreenUI {
       el.style.textAlign = st.text_align >= 0.9 ? "right" : st.text_align >= 0.4 ? "center" : "left"
     }
     if (st.italic) el.style.fontStyle = "italic"
-    if (st.outlines) {
-      const sh = outlinesToTextShadow(st.outlines)
-      if (sh) el.style.textShadow = sh
+    if (st.outlines && Array.isArray(st.outlines) && st.outlines.length) {
+      // Exact Ren'Py FreeType outer stroke: use CSS paint-order: stroke fill + -webkit-text-stroke
+      // for centered outlines (ox=0, oy=0) so bright white glyph fills stay 100% crisp without dark halo bleed!
+      const zeroOff = st.outlines.filter((r) => Array.isArray(r) && r.length >= 2 && !(Number(r[2]) || 0) && !(Number(r[3]) || 0))
+      const shifted = st.outlines.filter((r) => Array.isArray(r) && r.length >= 2 && ((Number(r[2]) || 0) || (Number(r[3]) || 0)))
+      if (zeroOff.length === 1 && shifted.length === 0) {
+        const r = Math.max(0.5, Number(zeroOff[0][0]) || 1)
+        const col = String(zeroOff[0][1] || "#000000")
+        el.style.paintOrder = "stroke fill"
+        el.style.webkitTextStroke = `${+(r * 1.85).toFixed(2)}px ${col}`
+        el.style.textShadow = ""
+      } else {
+        const sh = outlinesToTextShadow(st.outlines)
+        if (sh) el.style.textShadow = sh
+      }
     }
   }
 
@@ -1479,18 +1595,53 @@ export class ScreenUI {
       if (ctx.screenName === "main_menu" && (src === "menu static" || src === "logo_menu_pristine")) return
       if (ctx.screenName === "language_select_menu" && String(src).includes("farback quiet")) return
 
-      const url = this._getImgUrl(src)
+      // Resolve either direct file path OR compiled Ren'Py `image <name> = ...` (file / ATL / ConditionSwitch)!
+      let resolvedPath = src
+      const uiImgSpec = this.ui.images?.[src] || this.ui.images?.[String(src).toLowerCase()]
+      if (uiImgSpec) {
+        const pickFromSpec = (sp, d = 0) => {
+          if (!sp || d > 5) return null
+          if (sp.kind === "file") return sp.path
+          if (sp.kind === "at" || sp.kind === "scale" || sp.kind === "flip" || sp.kind === "alpha" || sp.kind === "transform") {
+            return typeof sp.src === "string" ? (this.ui.images?.[sp.src] ? pickFromSpec(this.ui.images[sp.src], d + 1) : sp.src) : null
+          }
+          if (sp.kind === "atl") {
+            for (const step of sp.ops || []) {
+              const ch = step.children?.[0]
+              if (typeof ch === "string") return this.ui.images?.[ch] ? pickFromSpec(this.ui.images[ch], d + 1) : ch
+            }
+          }
+          if (sp.kind === "switch") {
+            for (const [cond, ref] of sp.branches || []) {
+              try {
+                if (truth(this.engine.vm.expr(cond))) {
+                  const nm = Array.isArray(ref) ? ref[0] : ref
+                  return this.ui.images?.[nm] ? pickFromSpec(this.ui.images[nm], d + 1) : nm
+                }
+              } catch {}
+            }
+          }
+          return null
+        }
+        const hit = pickFromSpec(uiImgSpec)
+        if (hit) resolvedPath = hit
+      }
+      const url = this._getImgUrl(resolvedPath)
       if (!url) return
       const img = document.createElement("img")
       img.src = url
       img.draggable = false
       img.style.pointerEvents = "none"
       img.style.display = "block"
-      const dims = this.imgDims.get(String(src).toLowerCase())
+      const dims = this.imgDims.get(String(resolvedPath).toLowerCase())
+      const addZoom = Number(kw.zoom ?? 1)
+      const addXz = Number(kw.xzoom ?? 1) * addZoom
+      const addYz = Number(kw.yzoom ?? 1) * addZoom
       if (dims && !kw.xsize && !kw.xysize) {
-        img.style.width = dims[0] + "px"
-        img.style.height = dims[1] + "px"
+        img.style.width = Math.round(dims[0] * Math.abs(addXz)) + "px"
+        img.style.height = Math.round(dims[1] * Math.abs(addYz)) + "px"
       }
+      if (kw.alpha != null) img.style.opacity = String(Math.max(0, Math.min(1, Number(kw.alpha))))
       this._applyPlacement(img, kw, ctx.layout)
       parentEl.appendChild(img)
       return
@@ -1507,11 +1658,13 @@ export class ScreenUI {
       if (kind === "vbox") {
         el.style.display = "flex"
         el.style.flexDirection = "column"
+        el.style.alignItems = "flex-start"
         if (st.spacing != null) el.style.gap = st.spacing + "px"
         if (ctx.layout === "frame") { el.style.width = "100%"; el.style.height = "100%" }
       } else if (kind === "hbox") {
         el.style.display = "flex"
         el.style.flexDirection = "row"
+        el.style.alignItems = "flex-start"
         if (st.spacing != null) el.style.gap = st.spacing + "px"
         if (kw.box_wrap) el.style.flexWrap = "wrap"
         if (ctx.layout === "frame") { el.style.width = "100%"; el.style.height = "100%" }
@@ -1702,12 +1855,13 @@ export class ScreenUI {
       return
     }
 
-    if (kind === "text") {
+    if (kind === "text" || (node.s === "text" && kind !== "textbutton" && kind !== "label")) {
       const raw = pos[0]
-      if (raw === null || raw === undefined || raw === "") return
+      if (raw === null || raw === undefined || raw === "" || typeof raw === "object") return
       const el = document.createElement("div")
       el.style.boxSizing = "border-box"
-      el.style.wordBreak = "break-word"
+      el.style.overflowWrap = "break-word"
+      el.style.wordBreak = "normal"
       if (kw.id) el.dataset.renpyId = kw.id
       let styleName = "text"
       if (kw.style) styleName = kw.style
@@ -1729,7 +1883,6 @@ export class ScreenUI {
           if (ss.whoStyle) styleName = ss.whoStyle
           if (ss.color) extra.color = ss.color
           if (ss.whoOutlines) extra.outlines = ss.whoOutlines
-          else extra.outlines = [[3, "#000000"]]
         }
       }
       const st = this._resolveStyle(styleName, kw.style || ctx.sayState?.whatStyle ? null : stylePrefix, extra)
@@ -1746,6 +1899,7 @@ export class ScreenUI {
 
     if (kind === "textbutton") {
       const raw = pos[0]
+      if (raw && typeof raw === "object") return
       const btn = document.createElement("button")
       btn.type = "button"
       btn.style.boxSizing = "border-box"
@@ -1755,6 +1909,9 @@ export class ScreenUI {
       btn.style.pointerEvents = "auto"
       btn.style.textAlign = "left"
       btn.style.padding = "0"
+      btn.style.flex = "0 0 auto"
+      btn.style.overflowWrap = "break-word"
+      btn.style.wordBreak = "normal"
       btn.style.transition = "color 0.08s ease, opacity 0.1s ease"
 
       const btnStyleName = kw.style || "button"
@@ -1838,31 +1995,53 @@ export class ScreenUI {
       btn.style.cursor = "pointer"
       btn.style.pointerEvents = "auto"
       btn.style.lineHeight = "0"
+      btn.style.flex = "0 0 auto"
+      btn.style.display = "inline-flex"
+      btn.style.alignItems = "flex-start"
+      btn.style.justifyContent = "flex-start"
       const selected = this._isActionSelected(kw.action)
-      const idlePath = kw.auto ? this._resolveAutoImage(kw.auto, selected ? "selected_idle" : "idle") : kw.idle
-      const hoverPath = kw.auto ? this._resolveAutoImage(kw.auto, selected ? "selected_hover" : "hover") : kw.hover || idlePath
+      const _extractImgPath = (v) => {
+        if (!v) return null
+        if (typeof v === "string") return v
+        if (typeof v === "object") {
+          if (typeof v.__frame__ === "string") return v.__frame__
+          if (Array.isArray(v.args) && typeof v.args[0] === "string") return v.args[0]
+          if (typeof v.src === "string") return v.src
+        }
+        return null
+      }
+      const idlePath = kw.auto ? this._resolveAutoImage(kw.auto, selected ? "selected_idle" : "idle") : _extractImgPath(kw.idle)
+      const hoverPath = kw.auto ? this._resolveAutoImage(kw.auto, selected ? "selected_hover" : "hover") : _extractImgPath(kw.hover) || idlePath
       const img = document.createElement("img")
       img.draggable = false
       img.style.display = "block"
-      const idleUrl = idlePath ? this._getImgUrl(idlePath) : null
-      const hoverUrl = hoverPath ? this._getImgUrl(hoverPath) : null
-      if (idleUrl) img.src = idleUrl
-      const dims = idlePath ? this.imgDims.get(idlePath.toLowerCase()) : null
-      if (dims) {
-        img.style.width = dims[0] + "px"
-        img.style.height = dims[1] + "px"
-      } else {
-        img.style.width = "50px"
-        img.style.height = "50px"
+      img.style.objectFit = "contain"
+      const explicitW = kw.xsize != null ? posPx(kw.xsize, this.vW) : Array.isArray(kw.xysize) ? posPx(kw.xysize[0], this.vW) : null
+      const explicitH = kw.ysize != null ? posPx(kw.ysize, this.vH) : Array.isArray(kw.xysize) ? posPx(kw.xysize[1], this.vH) : null
+      const applyStateImg = (path, fallbackUrl) => {
+        const sp = typeof path === "string" ? path : null
+        const u = sp ? this._getImgUrl(sp) : fallbackUrl
+        if (u) img.src = u
+        if (explicitW != null || explicitH != null) {
+          if (explicitW != null) img.style.width = explicitW + "px"
+          if (explicitH != null) img.style.height = explicitH + "px"
+          return
+        }
+        const dims = sp ? this.imgDims.get(sp.toLowerCase()) : null
+        if (dims) {
+          img.style.width = dims[0] + "px"
+          img.style.height = dims[1] + "px"
+        } else {
+          img.style.width = "auto"
+          img.style.height = "auto"
+        }
       }
-      btn.addEventListener("pointerenter", () => {
-        const u = hoverPath ? this._getImgUrl(hoverPath) : hoverUrl
-        if (u) img.src = u
-      })
-      btn.addEventListener("pointerleave", () => {
-        const u = idlePath ? this._getImgUrl(idlePath) : idleUrl
-        if (u) img.src = u
-      })
+      // Pre-warm hover image silently so hover swap is instant and uses exact natural aspect ratio
+      const idleUrl = idlePath ? this._getImgUrl(idlePath) : null
+      const hoverUrl = hoverPath ? this._getImgUrl(hoverPath, () => {}) : null
+      applyStateImg(idlePath, idleUrl)
+      btn.addEventListener("pointerenter", () => applyStateImg(hoverPath, hoverUrl))
+      btn.addEventListener("pointerleave", () => applyStateImg(idlePath, idleUrl))
       btn.addEventListener("click", (e) => {
         e.stopPropagation()
         this._runAction(kw.action)
@@ -2338,7 +2517,7 @@ export class ScreenUI {
         ov.style.left = "50%"
         ov.style.top = "50%"
         ov.style.transform = "translate(-50%, -50%)"
-        ov.style.width = "1500px"
+        ov.style.width = Math.round(this.vW * 0.78) + "px"
         ov.style.textAlign = "center"
         ov.style.pointerEvents = "none"
         const st = this._resolveStyle("say_dialogue", null, { size: 48, outlines: [[3, "#000000"]] })
@@ -2350,8 +2529,16 @@ export class ScreenUI {
         this.root.appendChild(ov)
       }
 
-      // 6. Render native `screen quick_menu` (top-left hand-drawn icon buttons!)
-      if (cur?.type !== "call_screen") this._mountScreen("quick_menu")
+      // 6. Render native Ren'Py `config.overlay_screens` (NEVER mount modal/tag=menu pause screens like Tiny Bunny's `quick_menu`!)
+      if (cur?.type !== "call_screen") {
+        const overlays = Array.isArray(this._activeConfig().overlay_screens) ? this._activeConfig().overlay_screens : ["quick_menu"]
+        for (const ovName of overlays) {
+          const osc = this.ui.screens?.[ovName]
+          if (osc && !osc.modal?.[1] && osc.tag !== "menu") {
+            this._mountScreen(ovName)
+          }
+        }
+      }
     }
 
     // Sync custom game cursor (`config.mouse[default_mouse]`) & WebGL2 Hybrid Rasterization Barrier passes

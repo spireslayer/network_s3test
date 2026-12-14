@@ -3,105 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>Slay the Princess — bs_engine α</title>
-<style>
-  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body {
-    margin: 0; padding: 0; width: 100%; height: 100%;
-    background: #000; color: #f2ece1; overflow: hidden;
-    font-family: Georgia, "Times New Roman", serif;
-    touch-action: manipulation;
-  }
-  #stage-outer {
-    position: fixed; inset: 0;
-    display: flex; align-items: center; justify-content: center;
-    background: #000;
-  }
-  #wrap {
-    position: relative; width: 100%; height: 100%;
-    max-width: calc(100vh * 16 / 9); max-height: calc(100vw * 9 / 16);
-    aspect-ratio: 16 / 9; background: #000; overflow: hidden;
-  }
-  #c {
-    position: absolute; inset: 0; width: 100%; height: 100%; display: block;
-  }
-  #screen-root {
-    position: absolute; left: 0; top: 0;
-    width: 1920px; height: 1080px;
-    transform-origin: 0 0;
-    pointer-events: none;
-    z-index: 5;
-  }
-  .bs-vp-scroll::-webkit-scrollbar { display: none; }
-
-  /* Minimal unobtrusive host chrome (bottom-left, away from native top-left quick_menu & right choices) */
-  #host-chrome {
-    position: fixed;
-    left: max(10px, env(safe-area-inset-left));
-    bottom: max(10px, env(safe-area-inset-bottom));
-    z-index: 40;
-    display: flex; align-items: center; gap: 6px;
-    opacity: 0.42; transition: opacity 0.18s ease;
-  }
-  #host-chrome:hover, #host-chrome:focus-within { opacity: 1; }
-  .hc-btn {
-    background: rgba(14, 12, 12, 0.72);
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    color: #e8e1d5;
-    font: 600 11px/1 ui-sans-serif, system-ui, -apple-system, sans-serif;
-    padding: 6px 8px; border-radius: 6px; cursor: pointer;
-    text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
-  }
-  .hc-btn:hover { background: rgba(168, 66, 50, 0.45); border-color: rgba(255, 255, 255, 0.42); }
-  .hc-tag { color: #d8a27a; letter-spacing: 0.04em; }
-
-  /* Boot progress hairline */
-  #boot-bar {
-    position: fixed; inset: 0; z-index: 80;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
-    background: #050506; transition: opacity 0.25s ease;
-  }
-  #boot-bar.done { opacity: 0; pointer-events: none; }
-  #boot-title { font: 500 24px/1.2 Georgia, serif; letter-spacing: 0.06em; color: #ece5d9; }
-  #boot-sub { font: 500 12px/1.2 ui-monospace, SFMono-Regular, monospace; color: #9c958c; }
-  #boot-track { width: min(320px, 70vw); height: 2px; background: rgba(255,255,255,0.12); overflow: hidden; }
-  #boot-fill { width: 12%; height: 100%; background: #a84232; transition: width 0.2s ease; }
-
-  /* Diagnostics HUD (F12 / \ / i button) */
-  #hud {
-    position: fixed; right: 12px; top: 12px; z-index: 60;
-    width: min(410px, calc(100vw - 24px));
-    background: rgba(10, 9, 10, 0.92);
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    border-radius: 8px; padding: 12px;
-    font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
-    color: #e6dfd4; display: none; backdrop-filter: blur(8px);
-  }
-  #hud.open { display: block; }
-  #hud pre { margin: 0 0 10px; white-space: pre-wrap; word-break: break-word; max-height: 55vh; overflow: auto; }
-  #hud .hud-row { display: flex; flex-wrap: wrap; gap: 6px; }
-  #hud button {
-    background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.2);
-    color: #f2ece1; padding: 5px 9px; border-radius: 5px; cursor: pointer;
-    font: 600 11px/1 ui-sans-serif, system-ui, sans-serif;
-  }
-  #hud button:hover { background: rgba(168, 66, 50, 0.45); }
-
-  /* Mobile portrait rotate nudge */
-  #rotate-hint {
-    display: none; position: fixed; inset: 0; z-index: 90;
-    background: rgba(5, 5, 6, 0.94); color: #efe8dc;
-    flex-direction: column; align-items: center; justify-content: center; gap: 14px;
-    text-align: center; padding: 24px;
-  }
-  #rotate-hint button {
-    background: rgba(168, 66, 50, 0.35); border: 1px solid rgba(255,255,255,0.3);
-    color: #fff; padding: 9px 18px; border-radius: 6px; font: 600 13px/1 ui-sans-serif, sans-serif;
-  }
-  @media (orientation: portrait) and (max-width: 760px) and (pointer: coarse) {
-    #rotate-hint.show { display: flex; }
-  }
-</style>
+<title>Slay the Princess — bs_engine</title>
+<link rel="stylesheet" href="../rt/player.css">
 </head>
 <body>
 <div id="stage-outer">
@@ -112,7 +15,7 @@
 </div>
 
 <div id="host-chrome">
-  <a class="hc-btn" href="../../" title="Back to Branchstate">← <span class="hc-tag">bs_engine α</span></a>
+  <a class="hc-btn" href="../../" title="Back to Branchstate">← <span class="hc-tag">bseng</span></a>
   <button class="hc-btn" id="btn-fs" title="Fullscreen">⛶</button>
   <button class="hc-btn" id="btn-hud" title="Diagnostics (F12 / \)">ⓘ</button>
 </div>
@@ -120,18 +23,10 @@
 <div id="boot-bar">
   <div id="boot-title">SLAY THE PRINCESS</div>
   <div id="boot-track"><div id="boot-fill"></div></div>
-  <div id="boot-sub" id="boot-msg">Compiling native Ren'Py runtime…</div>
+  <div id="boot-sub">Loading native bs_engine runtime…</div>
 </div>
 
-<div id="hud">
-  <pre id="hud-pre"></pre>
-  <div class="hud-row">
-    <button id="hud-copy">Copy JSON</button>
-    <button id="hud-menu">Main Menu</button>
-    <button id="hud-fresh">Fresh Start</button>
-    <button id="hud-close">Close</button>
-  </div>
-</div>
+<div id="hud"></div>
 
 <div id="rotate-hint" class="show">
   <div style="font-size:20px">Rotate to landscape for best framing</div>
@@ -139,349 +34,22 @@
 </div>
 
 <script type="module">
-import { getHfBase, hfFetch, hfFetchRange } from "../../lib/hf-transport.js"
-import { GLStage } from "./rt/gl_stage.mjs"
-import { AudioMixer } from "./rt/audio.mjs"
-import { BSEngine, stringifySnap, parseSnap } from "./rt/engine.mjs"
-import { ScreenUI } from "./rt/screen_ui.mjs"
+import * as hfTransport from "../../lib/hf-transport.js"
+import { bootGame } from "../rt/player_app.mjs"
 
-const BUILD = "bseng-stp-v2"
-const t0 = performance.now()
-const marks = (window.bsMarks = {})
-const mark = (k) => { marks[k] = +(performance.now() - t0).toFixed(1) }
-const q = new URLSearchParams(location.search)
-const QR_KEY = "bseng-stp-qr-v6"
-const CACHE_NAME = "bseng-stp-v2"
-
-const HF_ROOT = getHfBase()
-const BSENG_HF = new URL("bseng/slaytheprincess/", HF_ROOT).href
-const MEDIA_HF = new URL("slaytheprincess/packs/objects/", HF_ROOT).href
-const LOCAL_BOOT = new URL("./boot/", location.href).href
-const preferHf = q.get("boot") === "hf"
-const useMobileArt =
-  q.get("art") === "mobile" ||
-  (q.get("art") !== "desktop" &&
-    navigator.maxTouchPoints > 0 &&
-    Math.min(screen.width || innerWidth, screen.height || innerHeight) <= 900)
-
-const netStats = { chunkReq: 0, chunkHits: 0, rangeReq: 0, rangeHits: 0, bytes: 0, errors: [], bootOrigin: null }
-const cacheP = self.caches ? caches.open(CACHE_NAME).catch(() => null) : Promise.resolve(null)
-
-async function gunzipBody(body) {
-  const ds = new DecompressionStream("gzip")
-  return new Response(body.pipeThrough(ds)).arrayBuffer()
-}
-
-async function fetchGzJson(relPath, localFallbackUrl = null) {
-  const hfUrl = new URL(relPath, BSENG_HF).href
-  const cache = await cacheP
-  if (cache) {
-    const hit = await cache.match(hfUrl).catch(() => null)
-    if (hit) {
-      netStats.chunkHits++
-      if (!netStats.bootOrigin && localFallbackUrl) netStats.bootOrigin = "cache"
-      return hit.json()
-    }
-  }
-  const sources = localFallbackUrl
-    ? preferHf
-      ? [[hfUrl, "hf"], [localFallbackUrl, "edge"]]
-      : [[localFallbackUrl, "edge"], [hfUrl, "hf"]]
-    : [[hfUrl, "hf"]]
-
-  let lastErr
-  for (const [url, origin] of sources) {
-    try {
-      netStats.chunkReq++
-      const res = await hfFetch(url, { watchdog: { stallMs: 4500, graceMs: 3500, minBps: 32768 } })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const rawBytes = await gunzipBody(res.body)
-      netStats.bytes += rawBytes.byteLength
-      const text = new TextDecoder().decode(rawBytes)
-      const data = JSON.parse(text)
-      if (!netStats.bootOrigin && localFallbackUrl) netStats.bootOrigin = origin
-      if (cache) cache.put(hfUrl, new Response(text, { headers: { "Content-Type": "application/json" } })).catch(() => {})
-      return data
-    } catch (e) {
-      lastErr = e
-      netStats.errors.push(`${origin} ${relPath}: ${e.message || e}`)
-    }
-  }
-  throw lastErr
-}
-
-const inflightRange = new Map()
-async function fetchMediaRange(packs, coord) {
-  const [pid, off, len, mime] = coord
-  const packName = packs[pid]
-  const key = `${MEDIA_HF}${packName}?r=${off}-${len}`
-  if (inflightRange.has(key)) return inflightRange.get(key)
-  const p = (async () => {
-    const cache = await cacheP
-    if (cache) {
-      const hit = await cache.match(key).catch(() => null)
-      if (hit) {
-        netStats.rangeHits++
-        return hit.blob()
-      }
-    }
-    netStats.rangeReq++
-    const res = await hfFetchRange(MEDIA_HF + packName, off, off + len - 1)
-    const buf = await res.arrayBuffer()
-    netStats.bytes += buf.byteLength
-    const blob = new Blob([buf], { type: mime || "application/octet-stream" })
-    if (cache && len <= 4 << 20) {
-      cache.put(key, new Response(buf, { headers: { "Content-Type": mime || "application/octet-stream" } })).catch(() => {})
-    }
-    return blob
-  })().finally(() => inflightRange.delete(key))
-  inflightRange.set(key, p)
-  return p
-}
-
-async function wantResume() {
-  const fresh = q.has("fresh")
-  if (fresh) {
-    q.delete("fresh")
-    try { history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q : "")) } catch {}
-  }
-  const sw = navigator.serviceWorker
-  if (!sw) return !fresh
-  const controlled = !!sw.controller
-  try {
-    const reg = await sw.getRegistration(location.href)
-    sw.register("./qr-sw.js", { updateViaCache: "none" }).catch(() => {})
-    return !fresh && (controlled || !(reg && reg.active))
-  } catch {
-    return !fresh
-  }
-}
-
-const bootFill = document.getElementById("boot-fill")
-const bootSub = document.getElementById("boot-sub")
-const bootBar = document.getElementById("boot-bar")
-const wrapEl = document.getElementById("wrap")
-const screenRoot = document.getElementById("screen-root")
-const hudEl = document.getElementById("hud")
-const hudPre = document.getElementById("hud-pre")
-
-// Pre-warm HF signed redirect tickets for media & audio packs in parallel with boot!
-hfFetchRange(MEDIA_HF + (useMobileArt ? "mobile-art-01.bin" : "original-00.bin"), 0, 0).catch(() => {})
-hfFetchRange(MEDIA_HF + "audio-01.bin", 0, 0).catch(() => {})
-
-const initialLabel = q.get("label") || null
-const [boot, ui, ch1Pre, resumeOk] = await Promise.all([
-  fetchGzJson("boot.json.gz", LOCAL_BOOT + "boot.json.gz"),
-  fetchGzJson("ui.json.gz", LOCAL_BOOT + "ui.json.gz"),
-  initialLabel ? Promise.resolve(null) : fetchGzJson("chunks/ch1_opening.json.gz", LOCAL_BOOT + "ch1_opening.json.gz"),
-  wantResume(),
-])
-bootFill.style.width = "82%"
-mark("boot-ready")
-
-const fetchAsset = (coord) => fetchMediaRange(boot.packs, coord)
-const mobileScaleMap = boot.mobilePackScale || { "mobile-art-01.bin": 2 }
-const packScale = (coord) => {
-  if (!Array.isArray(coord)) return 1
-  const pname = boot.packs[coord[0]]
-  return mobileScaleMap[pname] || 1
-}
-
-const stage = new GLStage(document.getElementById("c"), { fetchAsset, packScale })
-const audio = new AudioMixer({ fetchAsset })
-
-// MouseParallax on desktop
-wrapEl.addEventListener("pointermove", (e) => {
-  if (e.pointerType === "touch") return
-  const r = wrapEl.getBoundingClientRect()
-  stage.mouseX = (e.clientX - r.left) / Math.max(1, r.width) - 0.5
-  stage.mouseY = (e.clientY - r.top) / Math.max(1, r.height) - 0.5
+bootGame({
+  game: "slaytheprincess",
+  title: "Slay the Princess",
+  build: "bseng-stp-v3",
+  hfTransport,
+  mediaSubpath: "slaytheprincess/packs/objects/",
+  bsengSubpath: "bseng/slaytheprincess/",
+  localBootUrl: "./boot/",
+  mainMenuVideo: "main_menu_web.mp4",
+  defaultLang: "en",
+  defaultChunk: "ch1_opening",
+  prewarmPacks: ["original-00.bin", "audio-01.bin"],
 })
-
-let pauseTimer = 0
-let nwTimer = 0
-const clearTimers = () => { clearTimeout(pauseTimer); clearTimeout(nwTimer); pauseTimer = nwTimer = 0 }
-
-let screenUI = null
-
-function persistQuickResume() {
-  if (!eng || eng.inMainMenu || !eng.current || eng.current.type === "end") return
-  try {
-    const snap = eng.snapshot()
-    localStorage.setItem(QR_KEY, stringifySnap({ ts: Date.now(), snap }))
-  } catch {}
-}
-
-function clearQuickResume() {
-  try { localStorage.removeItem(QR_KEY) } catch {}
-}
-
-const initLang = q.get("lang") === "ru" ? "ru" : localStorage.getItem("bs-stp-lang") === "ru" ? "ru" : "en"
-
-const eng = new BSEngine({
-  boot,
-  ui,
-  stage,
-  audio,
-  lang: initLang,
-  useMobileArt,
-  fetchChunk: (cid) =>
-    cid === "ch1_opening" && ch1Pre
-      ? Promise.resolve(ch1Pre)
-      : fetchGzJson(`chunks/${cid}.json.gz`, cid === "ch1_opening" ? LOCAL_BOOT + "ch1_opening.json.gz" : null),
-  fetchRuChunk: (cid) => fetchGzJson(`chunks/ru/${cid}.json.gz`),
-  onState: (st) => {
-    clearTimers()
-    if (st?.type === "pause" && typeof st.dur === "number") {
-      pauseTimer = setTimeout(() => eng.step(), Math.round(st.dur * 1000))
-    } else if (st?.type === "say" && st.nw) {
-      nwTimer = setTimeout(() => eng.step(), Math.round((st.waitSec || 0.35) * 1000))
-    }
-    if (st && !eng.inMainMenu) persistQuickResume()
-    screenUI?.render()
-    updateHud()
-  },
-  onOverlayText: () => {
-    screenUI?.render()
-  },
-  onScreen: () => {
-    screenUI?.render()
-  },
-})
-
-screenUI = new ScreenUI({
-  root: screenRoot,
-  engine: eng,
-  ui,
-  fetchAsset,
-  localBootUrl: LOCAL_BOOT,
-  mainMenuVideoUrl: new URL("main_menu_web.mp4", BSENG_HF).href,
-  cursorTarget: wrapEl,
-  onActionHook: (fn, args) => {
-    audio.unlock()
-    if (fn === "Start") clearQuickResume()
-    if (fn === "Language") {
-      const l = args[0] === "russian" ? "ru" : "en"
-      try { localStorage.setItem("bs-stp-lang", l) } catch {}
-    }
-  },
-})
-
-const fitUI = () => {
-  const r = wrapEl.getBoundingClientRect()
-  screenUI.fitTo(r.width || innerWidth, r.height || innerHeight)
-}
-new ResizeObserver(fitUI).observe(wrapEl)
-window.addEventListener("resize", fitUI)
-fitUI()
-
-// Click/tap anywhere on stage advances dialogue when not in a game menu
-wrapEl.addEventListener("click", (e) => {
-  audio.unlock()
-  if (screenUI.inGameMenu() || eng.inMainMenu) return
-  if (eng.activeScreens.has("disableclick")) return
-  if (e.target.closest("button, a, input, [role=button], [role=slider], .bs-vp-scroll")) return
-  if (eng.current?.type === "say" || eng.current?.type === "pause") {
-    screenUI.stopAuto()
-    screenUI.stopSkip()
-    eng.step()
-  }
-})
-
-// Boot sequence: Quick Resume if saved & not fresh/label, else authentic compiled `main_menu`!
-let resumed = false
-if (initialLabel) {
-  if (initLang === "ru") await eng.ensureRuUi()
-  await eng.start(initialLabel)
-} else if (resumeOk) {
-  try {
-    const raw = localStorage.getItem(QR_KEY)
-    if (raw) {
-      const saved = parseSnap(raw)
-      if (saved?.snap?.current) {
-        await eng.restore(saved.snap)
-        if (eng.lang === "ru") await eng.ensureRuUi()
-        resumed = true
-        mark("quick-resume")
-      }
-    }
-  } catch {}
-}
-if (!resumed && !initialLabel) {
-  if (initLang === "ru") await eng.ensureRuUi()
-  if (q.get("autostart") === "1") {
-    await eng.start("start")
-  } else {
-    screenUI.showMainMenu()
-  }
-}
-
-bootFill.style.width = "100%"
-mark("interactive")
-bootBar.classList.add("done")
-setTimeout(() => { bootBar.style.display = "none" }, 300)
-
-// Fullscreen + Rotate dismiss
-document.getElementById("btn-fs").onclick = () => {
-  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {})
-  else document.documentElement.requestFullscreen?.().catch(() => {})
-}
-document.getElementById("rotate-dismiss").onclick = () => {
-  document.getElementById("rotate-hint").classList.remove("show")
-}
-
-// Diagnostics HUD
-function snapshotDiag() {
-  const mem = performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : null
-  return {
-    build: BUILD,
-    art: useMobileArt ? "mobile" : "desktop",
-    lang: eng.lang,
-    inMainMenu: eng.inMainMenu,
-    activeMenu: screenUI.menuStack,
-    resumed,
-    marks,
-    chunk: eng.activeChunkId,
-    state: eng.current?.type || (eng.inMainMenu ? "main_menu" : null),
-    pc: eng.vm.s.pc,
-    steps: eng.stats.steps,
-    chunksLoaded: eng.stats.chunksLoaded,
-    vramMB: stage.vramMB(),
-    jsHeapMB: mem,
-    wasmMB: 0,
-    shadersCompiled: stage.stats.shadersCompiled,
-    glStats: stage.stats,
-    coreTrace: {
-      ...eng.coreTrace(),
-      layout: { ...screenUI.layoutTrace },
-      rasterBarriersDrawn: stage.stats.rasterBarriers || 0,
-    },
-    net: {
-      bootOrigin: netStats.bootOrigin,
-      chunkReq: netStats.chunkReq,
-      chunkHits: netStats.chunkHits,
-      rangeReq: netStats.rangeReq,
-      rangeHits: netStats.rangeHits,
-      transferKB: +(netStats.bytes / 1024).toFixed(1),
-      errors: netStats.errors.slice(-5),
-    },
-  }
-}
-function updateHud() {
-  if (!hudEl.classList.contains("open")) return
-  hudPre.textContent = JSON.stringify(snapshotDiag(), null, 2)
-}
-const toggleHud = () => { hudEl.classList.toggle("open"); updateHud() }
-document.getElementById("btn-hud").onclick = toggleHud
-document.getElementById("hud-close").onclick = toggleHud
-document.getElementById("hud-copy").onclick = () => navigator.clipboard?.writeText(JSON.stringify(snapshotDiag(), null, 2))
-document.getElementById("hud-menu").onclick = () => { hudEl.classList.remove("open"); screenUI.showMainMenu() }
-document.getElementById("hud-fresh").onclick = () => { clearQuickResume(); location.href = location.pathname + "?fresh=1" }
-window.addEventListener("keydown", (e) => {
-  if (e.key === "F12" || e.key === "\\") { e.preventDefault(); toggleHud() }
-})
-
-window.__bs = { eng, stage, audio, screenUI, diag: snapshotDiag }
 </script>
 </body>
 </html>

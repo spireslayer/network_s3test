@@ -224,24 +224,45 @@ export class PyIRExecutor {
       case "host":
         return this._evalHost(ir[1], ir[2].map((a) => this.evalExpr(a)), ir[3])
       case "call": {
+        const evalCallArgs = () => {
+          const args = []
+          for (const a of ir[2]) {
+            if (Array.isArray(a) && a[0] === "star") {
+              for (const item of this._toIterable(this.evalExpr(a[1]))) args.push(item)
+            } else {
+              args.push(this.evalExpr(a))
+            }
+          }
+          const kwargs = {}
+          for (const [k, v] of ir[3] || []) {
+            if (k === null) {
+              const m = unwrapVal(this.evalExpr(v))
+              if (m && typeof m === "object") Object.assign(kwargs, m)
+            } else {
+              kwargs[k] = this.evalExpr(v)
+            }
+          }
+          return [args, kwargs]
+        }
+        // Resolve dotted host/builtin calls like `renpy.input(...)`, `renpy.music.set_volume(...)`, `_(...)`
+        const dottedName = (node) => {
+          if (!Array.isArray(node)) return null
+          if (node[0] === "var") return node[1]
+          if (node[0] === "attr") {
+            const p = dottedName(node[1])
+            return p ? `${p}.${node[2]}` : null
+          }
+          return null
+        }
+        const dname = dottedName(ir[1])
+        if (dname && (dname === "_" || dname === "__" || dname.startsWith("renpy.") || dname.startsWith("achievement.") || (this.host && Object.hasOwn(this.host, dname)))) {
+          const [args, kwargs] = evalCallArgs()
+          const fn = this.host?.[dname]
+          if (typeof fn === "function") return fn(args, kwargs)
+          return this._evalHost(dname, args, kwargs)
+        }
         const target = this.evalExpr(ir[1])
-        const args = []
-        for (const a of ir[2]) {
-          if (Array.isArray(a) && a[0] === "star") {
-            for (const item of this._toIterable(this.evalExpr(a[1]))) args.push(item)
-          } else {
-            args.push(this.evalExpr(a))
-          }
-        }
-        const kwargs = {}
-        for (const [k, v] of ir[3] || []) {
-          if (k === null) {
-            const m = unwrapVal(this.evalExpr(v))
-            if (m && typeof m === "object") Object.assign(kwargs, m)
-          } else {
-            kwargs[k] = this.evalExpr(v)
-          }
-        }
+        const [args, kwargs] = evalCallArgs()
         if (target && target.__bs_func__) {
           return this.callFunc(target.__bs_func__, args, kwargs)
         }

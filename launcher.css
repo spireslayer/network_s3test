@@ -89,23 +89,67 @@ html, body {
   image-rendering: auto;
 }
 
-.alpha-tag {
+.cover-link {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.engine-bar {
   position: absolute;
-  top: 10px;
-  right: 10px;
-  width: 30px;
-  height: 30px;
-  border-radius: 999px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 26px 8px 9px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: linear-gradient(to top, rgba(6, 7, 11, 0.92) 0%, rgba(6, 7, 11, 0.62) 60%, rgba(6, 7, 11, 0) 100%);
+  z-index: 3;
+}
+
+.eng-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(10, 8, 14, 0.86);
-  border: 1.5px solid rgba(232, 198, 138, 0.85);
-  color: #f3d7a4;
-  font-weight: 800;
-  font-size: 1rem;
+  padding: 7px 6px;
+  border-radius: 8px;
+  text-decoration: none;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
   line-height: 1;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: transform 120ms ease, background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.eng-renpy {
+  background: rgba(20, 22, 32, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #eef1f8;
+}
+
+.eng-renpy:hover, .eng-renpy:focus-visible {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.55);
+  color: #fff;
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.eng-bseng {
+  background: rgba(168, 66, 50, 0.78);
+  border: 1px solid rgba(243, 200, 148, 0.62);
+  color: #fff6ea;
+}
+
+.eng-bseng:hover, .eng-bseng:focus-visible {
+  background: rgba(196, 78, 58, 0.94);
+  border-color: rgba(255, 224, 178, 0.9);
+  color: #fff;
+  transform: translateY(-1px);
+  outline: none;
 }
 
 .meta {

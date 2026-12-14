@@ -542,8 +542,13 @@ export class VM {
         check(op === "lookup", "missing key " + key)
         return fallback
       }
-      case "block":
+      case "block": {
+        const m = typeof u === "string" && /^call\s+([a-zA-Z0-9_.]+)$/.exec(u)
+        if (m && this.host && Object.hasOwn(this.host, m[1])) {
+          return this.host[m[1]]([])
+        }
         throw new Barrier(u)
+      }
       default:
         throw new Barrier("expression " + op)
     }

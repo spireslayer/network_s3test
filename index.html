@@ -15,49 +15,47 @@
   <main class="hub">
     <header class="hub-head">
       <h1>Branchstate</h1>
-      <p class="hub-sub">Выберите игру — запуск сразу, без лишних экранов</p>
+      <p class="hub-sub">Выберите игру и движок — запуск сразу, без лишних экранов</p>
     </header>
 
     <section class="grid" aria-label="Игры">
-      <a class="card" href="./tinybunny/" data-game="tinybunny">
+      <article class="card card-dual" data-game="tinybunny">
         <div class="cover-wrap">
-          <picture>
-            <source srcset="./covers/tiny_bunny.webp" type="image/webp">
-            <img src="./covers/tiny_bunny.jpg" alt="Tiny Bunny" width="600" height="900" decoding="async" fetchpriority="high">
-          </picture>
+          <a class="cover-link" href="./tinybunny/" aria-label="Tiny Bunny (Ren’Py)">
+            <picture>
+              <source srcset="./covers/tiny_bunny.webp" type="image/webp">
+              <img src="./covers/tiny_bunny.jpg" alt="Tiny Bunny" width="600" height="900" decoding="async" fetchpriority="high">
+            </picture>
+          </a>
+          <div class="engine-bar" role="group" aria-label="Выбор движка для Tiny Bunny">
+            <a class="eng-btn eng-renpy" href="./tinybunny/">Ren’Py</a>
+            <a class="eng-btn eng-bseng" href="./bseng/tinybunny/">bseng</a>
+          </div>
         </div>
         <div class="meta">
           <h2>Tiny Bunny</h2>
-          <span class="badge">Ren’Py SOTA · Instant Snapshot</span>
+          <span class="badge">Ren’Py SOTA · bs_engine 0 WASM</span>
         </div>
-      </a>
+      </article>
 
-      <a class="card" href="./slaytheprincess/" data-game="slaytheprincess">
+      <article class="card card-dual" data-game="slaytheprincess">
         <div class="cover-wrap">
-          <picture>
-            <source srcset="./covers/slay_the_princess.webp" type="image/webp">
-            <img src="./covers/slay_the_princess.jpg" alt="Slay the Princess" width="600" height="900" decoding="async" fetchpriority="high">
-          </picture>
+          <a class="cover-link" href="./slaytheprincess/" aria-label="Slay the Princess (Ren’Py)">
+            <picture>
+              <source srcset="./covers/slay_the_princess.webp" type="image/webp">
+              <img src="./covers/slay_the_princess.jpg" alt="Slay the Princess" width="600" height="900" decoding="async" fetchpriority="high">
+            </picture>
+          </a>
+          <div class="engine-bar" role="group" aria-label="Выбор движка для Slay the Princess">
+            <a class="eng-btn eng-renpy" href="./slaytheprincess/">Ren’Py</a>
+            <a class="eng-btn eng-bseng" href="./bseng/slaytheprincess/">bseng</a>
+          </div>
         </div>
         <div class="meta">
           <h2>Slay the Princess</h2>
-          <span class="badge">Ren’Py SOTA · Pristine Cut</span>
+          <span class="badge">Pristine Cut · bs_engine 0 WASM</span>
         </div>
-      </a>
-
-      <a class="card" href="./bseng/slaytheprincess/" data-game="bseng-stp">
-        <div class="cover-wrap">
-          <picture>
-            <source srcset="./covers/slay_the_princess.webp" type="image/webp">
-            <img src="./covers/slay_the_princess.jpg" alt="Slay the Princess (bs_engine α)" width="600" height="900" decoding="async" fetchpriority="high">
-          </picture>
-          <span class="alpha-tag" title="bs_engine Alpha">α</span>
-        </div>
-        <div class="meta">
-          <h2>Slay the Princess <span style="color:#f3d7a4">α</span></h2>
-          <span class="badge">bs_engine α · 0 WASM · 60 KB Boot</span>
-        </div>
-      </a>
+      </article>
 
       <a class="card" href="./va11halla/" data-game="va11halla">
         <div class="cover-wrap">
@@ -72,79 +70,120 @@
         </div>
       </a>
 
-      <a class="card" href="./milk/" data-game="milk">
+      <article class="card card-dual" data-game="milk">
         <div class="cover-wrap">
-          <picture>
-            <source srcset="./covers/milk.webp?v=2" type="image/webp">
-            <img src="./covers/milk.png?v=2" alt="Milk inside a bag of milk" width="600" height="900" decoding="async" fetchpriority="high">
-          </picture>
+          <a class="cover-link" href="./milk/" aria-label="Milk inside a bag of milk (Ren’Py)">
+            <picture>
+              <source srcset="./covers/milk.webp?v=2" type="image/webp">
+              <img src="./covers/milk.png?v=2" alt="Milk inside a bag of milk" width="600" height="900" decoding="async" fetchpriority="high">
+            </picture>
+          </a>
+          <div class="engine-bar" role="group" aria-label="Выбор движка для Milk inside a bag of milk">
+            <a class="eng-btn eng-renpy" href="./milk/">Ren’Py</a>
+            <a class="eng-btn eng-bseng" href="./bseng/milk/">bseng</a>
+          </div>
         </div>
         <div class="meta">
           <h2>Milk inside a bag of milk</h2>
-          <span class="badge">Ren’Py SOTA · 12 MB Cold Boot</span>
+          <span class="badge">Ren’Py SOTA · bs_engine 0 WASM</span>
         </div>
-      </a>
+      </article>
 
-      <a class="card" href="./milkoutside/" data-game="milkoutside">
+      <article class="card card-dual" data-game="milkoutside">
         <div class="cover-wrap">
-          <picture>
-            <source srcset="./covers/milkoutside.webp?v=2" type="image/webp">
-            <img src="./covers/milkoutside.png?v=2" alt="Milk outside a bag of milk" width="600" height="900" decoding="async" fetchpriority="high">
-          </picture>
+          <a class="cover-link" href="./milkoutside/" aria-label="Milk outside a bag of milk (Ren’Py)">
+            <picture>
+              <source srcset="./covers/milkoutside.webp?v=2" type="image/webp">
+              <img src="./covers/milkoutside.png?v=2" alt="Milk outside a bag of milk" width="600" height="900" decoding="async" fetchpriority="high">
+            </picture>
+          </a>
+          <div class="engine-bar" role="group" aria-label="Выбор движка для Milk outside a bag of milk">
+            <a class="eng-btn eng-renpy" href="./milkoutside/">Ren’Py</a>
+            <a class="eng-btn eng-bseng" href="./bseng/milkoutside/">bseng</a>
+          </div>
         </div>
         <div class="meta">
           <h2>Milk outside a bag of milk</h2>
-          <span class="badge">Ren’Py SOTA · 14 MB + HW Video</span>
+          <span class="badge">Ren’Py SOTA · bs_engine 0 WASM</span>
         </div>
-      </a>
-      <a class="card" href="./analogue/" data-game="analogue">
+      </article>
+
+      <article class="card card-dual" data-game="analogue">
         <div class="cover-wrap">
-          <picture>
-            <source srcset="./covers/analogue.webp?v=2" type="image/webp">
-            <img src="./covers/analogue.jpg?v=2" alt="Analogue: A Hate Story" width="600" height="900" decoding="async" loading="lazy">
-          </picture>
+          <a class="cover-link" href="./analogue/" aria-label="Analogue: A Hate Story (Ren’Py)">
+            <picture>
+              <source srcset="./covers/analogue.webp?v=2" type="image/webp">
+              <img src="./covers/analogue.jpg?v=2" alt="Analogue: A Hate Story" width="600" height="900" decoding="async" loading="lazy">
+            </picture>
+          </a>
+          <div class="engine-bar" role="group" aria-label="Выбор движка для Analogue: A Hate Story">
+            <a class="eng-btn eng-renpy" href="./analogue/">Ren’Py</a>
+            <a class="eng-btn eng-bseng" href="./bseng/analogue/">bseng</a>
+          </div>
         </div>
         <div class="meta">
           <h2>Analogue: A Hate Story</h2>
-          <span class="badge">Ren’Py 6.13→8.6 · RU/EN · 14 MB Cold Boot</span>
+          <span class="badge">Ren’Py 6.13→8.6 · bs_engine 0 WASM</span>
         </div>
-      </a>
-      <a class="card" href="./roadwarden/" data-game="roadwarden">
+      </article>
+
+      <article class="card card-dual" data-game="roadwarden">
         <div class="cover-wrap">
-          <picture>
-            <source srcset="./covers/roadwarden.webp?v=2" type="image/webp">
-            <img src="./covers/roadwarden.png?v=2" alt="Roadwarden" width="600" height="900" decoding="async" loading="lazy">
-          </picture>
+          <a class="cover-link" href="./roadwarden/" aria-label="Roadwarden (Ren’Py)">
+            <picture>
+              <source srcset="./covers/roadwarden.webp?v=2" type="image/webp">
+              <img src="./covers/roadwarden.png?v=2" alt="Roadwarden" width="600" height="900" decoding="async" loading="lazy">
+            </picture>
+          </a>
+          <div class="engine-bar" role="group" aria-label="Выбор движка для Roadwarden">
+            <a class="eng-btn eng-renpy" href="./roadwarden/">Ren’Py</a>
+            <a class="eng-btn eng-bseng" href="./bseng/roadwarden/">bseng</a>
+          </div>
         </div>
         <div class="meta">
           <h2>Roadwarden</h2>
-          <span class="badge">Ren’Py 7.5→8.6 · RU/EN · 17 MB Cold Boot</span>
+          <span class="badge">Ren’Py 7.5→8.6 · bs_engine 0 WASM</span>
         </div>
-      </a>
-      <a class="card" href="./spunglass/" data-game="spunglass">
+      </article>
+
+      <article class="card card-dual" data-game="spunglass">
         <div class="cover-wrap">
-          <picture>
-            <source srcset="./covers/spunglass.webp?v=1" type="image/webp">
-            <img src="./covers/spunglass.jpg?v=1" alt="The Sekimeiya: Spun Glass" width="600" height="900" decoding="async" loading="lazy">
-          </picture>
+          <a class="cover-link" href="./spunglass/" aria-label="The Sekimeiya: Spun Glass (Ren’Py)">
+            <picture>
+              <source srcset="./covers/spunglass.webp?v=1" type="image/webp">
+              <img src="./covers/spunglass.jpg?v=1" alt="The Sekimeiya: Spun Glass" width="600" height="900" decoding="async" loading="lazy">
+            </picture>
+          </a>
+          <div class="engine-bar" role="group" aria-label="Выбор движка для The Sekimeiya: Spun Glass">
+            <a class="eng-btn eng-renpy" href="./spunglass/">Ren’Py</a>
+            <a class="eng-btn eng-bseng" href="./bseng/spunglass/">bseng</a>
+          </div>
         </div>
         <div class="meta">
           <h2>The Sekimeiya: Spun Glass</h2>
-          <span class="badge">Ren’Py 7.4→8.6 · EN · 3.3 GB → streamed</span>
+          <span class="badge">Ren’Py 7.4→8.6 · bs_engine 0 WASM</span>
         </div>
-      </a>
-      <a class="card" href="./longlivethequeen/" data-game="longlivethequeen">
+      </article>
+
+      <article class="card card-dual" data-game="longlivethequeen">
         <div class="cover-wrap">
-          <picture>
-            <source srcset="./covers/longlivethequeen.webp?v=2" type="image/webp">
-            <img src="./covers/longlivethequeen.png?v=2" alt="Long Live The Queen" width="342" height="482" decoding="async" loading="lazy">
-          </picture>
+          <a class="cover-link" href="./longlivethequeen/" aria-label="Long Live The Queen (Ren’Py)">
+            <picture>
+              <source srcset="./covers/longlivethequeen.webp?v=2" type="image/webp">
+              <img src="./covers/longlivethequeen.png?v=2" alt="Long Live The Queen" width="342" height="482" decoding="async" loading="lazy">
+            </picture>
+          </a>
+          <div class="engine-bar" role="group" aria-label="Выбор движка для Long Live The Queen">
+            <a class="eng-btn eng-renpy" href="./longlivethequeen/">Ren’Py</a>
+            <a class="eng-btn eng-bseng" href="./bseng/longlivethequeen/">bseng</a>
+          </div>
         </div>
         <div class="meta">
           <h2>Long Live The Queen</h2>
-          <span class="badge">Ren’Py 6.12→8.6 · RU/EN · 7 MB Cold Boot</span>
+          <span class="badge">Ren’Py 6.12→8.6 · bs_engine 0 WASM</span>
         </div>
-      </a>
+      </article>
+
       <a class="card" href="./thecoffinofandyandleyley/" data-game="thecoffinofandyandleyley">
         <div class="cover-wrap">
           <picture>
@@ -156,6 +195,7 @@
           <span class="badge">RPG Maker MV · EN · 1.8 MB Cold Boot</span>
         </div>
       </a>
+
       <a class="card" href="./omori/" data-game="omori">
         <div class="cover-wrap">
           <picture>
@@ -167,6 +207,7 @@
           <span class="badge">RPG Maker MV · RU · 2.5 MB Cold Boot</span>
         </div>
       </a>
+
       <a class="card" href="./youandmeandher/" data-game="youandmeandher">
         <div class="cover-wrap">
           <picture>
@@ -181,15 +222,14 @@
     </section>
 
     <footer class="hub-foot">
-      <span>HF Bucket Direct Streaming · ⓘ диагностика внутри каждой игры (F12 или \ на клавиатуре)</span>
+      <span>Media delivery via Hugging Face Buckets · Streaming Range requests · 8× bs_engine 0-WASM</span>
     </footer>
   </main>
   <script>
-    // Forward optional ?hf=... or ?nosnap query flags to game links for testing/diagnostics
     if (location.search) {
-      for (const a of document.querySelectorAll("a.card")) {
-        a.href = a.getAttribute("href") + location.search;
-      }
+      document.querySelectorAll('a.card, a.cover-link, a.eng-btn').forEach(a => {
+        a.href += location.search;
+      });
     }
   </script>
 </body>

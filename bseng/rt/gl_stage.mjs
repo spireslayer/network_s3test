@@ -173,12 +173,12 @@ function anchorPx(val, size) {
 }
 
 export class GLStage {
-  constructor(canvas, { fetchAsset, maxVramMB, packScale, width = 1920, height = 1080 } = {}) {
+  constructor(canvas, { fetchAsset, maxVramMB, packScale, width = null, height = null } = {}) {
     this.canvas = canvas
     this.fetchAsset = fetchAsset
     this.packScale = packScale || (() => 1)
-    this.W = Number(width) || 1920
-    this.H = Number(height) || 1080
+    this.W = Number(width) || canvas.width || 1920
+    this.H = Number(height) || canvas.height || 1080
     canvas.width = this.W
     canvas.height = this.H
     const touch = typeof navigator !== "undefined" && navigator.maxTouchPoints > 0
@@ -265,6 +265,7 @@ export class GLStage {
     this._waitStartMs = 0
     this.pendingTransition = null
     this.transition = null
+    this.onSceneCommit = null
 
     this.mouseX = 0
     this.mouseY = 0
@@ -642,6 +643,9 @@ export class GLStage {
       this.transition = Object.assign({ startMs: nowMs }, this.pendingTransition)
       this.pendingTransition = null
     }
+    if (allReady && sceneKey !== this._lastCommittedKey && this.onSceneCommit) {
+      this.onSceneCommit(nowMs, sceneKey)
+    }
     this._lastCommittedKey = sceneKey
 
     // 3. Render complete scene atomically into curFbo
@@ -731,16 +735,20 @@ export class GLStage {
       }
       if (!tex) continue
 
-      const dw = baseW * Math.abs(xzoom)
-      const dh = baseH * Math.abs(yzoom)
+      const dw = (item.explicitSize ? item.explicitSize[0] : baseW) * Math.abs(xzoom)
+      const dh = (item.explicitSize ? item.explicitSize[1] : baseH) * Math.abs(yzoom)
       const xalign = p.xalign != null ? p.xalign : Array.isArray(p.align) ? p.align[0] : 0.5
       const yalign = p.yalign != null ? p.yalign : Array.isArray(p.align) ? p.align[1] : 1.0
+      const compW = item.compositeBox ? item.compositeBox[0] * Math.abs(xzoom) : dw
+      const compH = item.compositeBox ? item.compositeBox[1] * Math.abs(yzoom) : dh
       const xpos = p.xpos != null ? posPx(p.xpos, this.W) : xalign * this.W
       const ypos = p.ypos != null ? posPx(p.ypos, this.H) : yalign * this.H
-      const xanchor = p.xanchor != null ? anchorPx(p.xanchor, dw) : xalign * dw
-      const yanchor = p.yanchor != null ? anchorPx(p.yanchor, dh) : yalign * dh
-      const x = xpos - xanchor + (p.xoffset || 0) + pxOff
-      const y = ypos - yanchor + (p.yoffset || 0) + pyOff
+      const xanchor = p.xanchor != null ? anchorPx(p.xanchor, compW) : xalign * compW
+      const yanchor = p.yanchor != null ? anchorPx(p.yanchor, compH) : yalign * compH
+      const subOx = item.compositeOffset ? item.compositeOffset[0] * Math.abs(xzoom) : 0
+      const subOy = item.compositeOffset ? item.compositeOffset[1] * Math.abs(yzoom) : 0
+      const x = xpos - xanchor + subOx + (p.xoffset || 0) + pxOff
+      const y = ypos - yanchor + subOy + (p.yoffset || 0) + pyOff
 
       const shaderName = item.shader || (typeof p.shader === "string" ? p.shader : null)
       if (!sideMask && shaderName && this.customShaders.has(shaderName) && blur <= 0.25) {

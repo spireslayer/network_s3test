@@ -309,19 +309,34 @@ def stage_engine(out: Path):
 
 
 def stage_bseng(out: Path):
-    """Native zero-WASM/zero-Python bs_engine builds (reuses existing game media packs on HF)."""
-    stp_dist = Path("/Volumes/Untitled/.stp-audit3/sota/bs_probe/dist")
-    stp_out = out / "slaytheprincess"
-    link(stp_dist / "boot.json.gz", stp_out / "boot.json.gz")
-    link(stp_dist / "ui.json.gz", stp_out / "ui.json.gz")
-    link(stp_dist / "main_menu_web.mp4", stp_out / "main_menu_web.mp4")
-    for p in sorted((stp_dist / "chunks").glob("*.json.gz")):
-        if not p.name.startswith("._"):
-            link(p, stp_out / "chunks" / p.name)
-    for p in sorted((stp_dist / "chunks" / "ru").glob("*.json.gz")):
-        if not p.name.startswith("._"):
-            link(p, stp_out / "chunks" / "ru" / p.name)
-    return write_release_manifest(out, "bseng", "bseng-stp-a4")
+    """Native zero-WASM/zero-Python bs_engine builds for all 8 Ren'Py titles
+    (reusing existing game media packs on HF with zero duplication)."""
+    BSENG_DISTS = {
+        "slaytheprincess": Path("/Volumes/Untitled/.stp-audit3/sota/bs_probe/dist"),
+        "longlivethequeen": Path("/Volumes/Untitled/llq/port/bs_probe/dist"),
+        "milk": Path("/Volumes/Untitled/milk/bs_probe/dist"),
+        "milkoutside": Path("/Volumes/Untitled/milkoutside/bs_probe/dist"),
+        "analogue": Path("/Volumes/Untitled/Analogue/port/bs_probe/dist"),
+        "spunglass": Path("/Volumes/Untitled/SpunGlass/port/bs_probe/dist"),
+        "tinybunny": Path("/Volumes/Untitled/tiny_bunny/port/bs_probe/dist"),
+        "roadwarden": Path("/Volumes/Untitled/roadwarden/port/bs_probe/dist"),
+    }
+    for slug, dist in BSENG_DISTS.items():
+        g_out = out / slug
+        link(dist / "boot.json.gz", g_out / "boot.json.gz")
+        link(dist / "ui.json.gz", g_out / "ui.json.gz")
+        for opt in ("extra.bin", "main_menu_web.mp4"):
+            if (dist / opt).is_file():
+                link(dist / opt, g_out / opt)
+        if (dist / "chunks").is_dir():
+            for p in sorted((dist / "chunks").glob("*.json.gz")):
+                if not p.name.startswith("._"):
+                    link(p, g_out / "chunks" / p.name)
+        if (dist / "chunks" / "ru").is_dir():
+            for p in sorted((dist / "chunks" / "ru").glob("*.json.gz")):
+                if not p.name.startswith("._"):
+                    link(p, g_out / "chunks" / "ru" / p.name)
+    return write_release_manifest(out, "bseng", "bseng-multi8-v3")
 
 
 STAGERS = {
