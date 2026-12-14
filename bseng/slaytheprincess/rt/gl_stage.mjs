@@ -173,12 +173,14 @@ function anchorPx(val, size) {
 }
 
 export class GLStage {
-  constructor(canvas, { fetchAsset, maxVramMB, packScale } = {}) {
+  constructor(canvas, { fetchAsset, maxVramMB, packScale, width = 1920, height = 1080 } = {}) {
     this.canvas = canvas
     this.fetchAsset = fetchAsset
     this.packScale = packScale || (() => 1)
-    this.W = 1920
-    this.H = 1080
+    this.W = Number(width) || 1920
+    this.H = Number(height) || 1080
+    canvas.width = this.W
+    canvas.height = this.H
     const touch = typeof navigator !== "undefined" && navigator.maxTouchPoints > 0
     this.vramBudget = (maxVramMB || (touch ? 64 : 144)) << 20
 
@@ -236,6 +238,8 @@ export class GLStage {
 
     this.texCache = new Map()
     this.movies = new Map()
+    this.overlayRasterPasses = [] // Hybrid Render IR Rasterization Barrier passes (canvas -> WebGL2 shader)
+    this.canvasTexCache = new Map() // key -> { tex, w, h, canvas }
     this.vramBytes = this.W * this.H * 4 * 2
     this.stats = {
       imagesLoaded: 0,
@@ -246,6 +250,7 @@ export class GLStage {
       shadersCompiled: 0,
       atomicWaits: 0,
       maxWaitMs: 0,
+      rasterBarriers: 0,
     }
 
     // Priority-bounded texture loading queue (priority 0 = active scene, priority 1 = prefetch)
@@ -666,10 +671,10 @@ export class GLStage {
       }
 
       let tex = null
-      let baseW = 1920
-      let baseH = 1080
-      let rawW = 1920
-      let rawH = 1080
+      let baseW = this.W
+      let baseH = this.H
+      let rawW = this.W
+      let rawH = this.H
       let sideMask = false
       if (item.kind === "movie") {
         const rec = this._ensureMovie(item.coord, item.loop !== false, item.url || null, false)
@@ -831,6 +836,65 @@ export class GLStage {
     } else {
       this._drawQuadBase(this.curFbo.tex, [0, 0, this.W, this.H], { flipY: -1 })
     }
+
+    // Hybrid Render IR Rasterization Barrier: composite shader-wrapped text/UI subtrees inside WebGL2!
+    if (this.overlayRasterPasses.length) {
+      const tSec = nowMs * 0.001
+      for (let i = 0; i < this.overlayRasterPasses.length; i++) {
+        const rp = this.overlayRasterPasses[i]
+        if (!rp?.canvas) continue
+        const rec = this._ensureCanvasTex(rp.key || `barrier_${i}`, rp.canvas)
+        const sh = rp.shader
+        const blur = sh?.kind === "blur" ? Number(sh.radius) || 0 : 0
+        const shaderName = typeof sh === "string" ? sh : (sh?.kind === "custom" ? sh.name : null)
+        if (shaderName && this.customShaders.has(shaderName) && blur <= 0.25) {
+          this._drawQuadShader(shaderName, rec.tex, [rp.x, rp.y, rp.w, rp.h], {
+            alpha: rp.alpha ?? 1,
+            time: tSec,
+            uniforms: rp.uniforms || {},
+          })
+        } else {
+          this._drawQuadBase(rec.tex, [rp.x, rp.y, rp.w, rp.h], {
+            alpha: rp.alpha ?? 1,
+            blur,
+            texW: rec.w,
+            texH: rec.h,
+          })
+        }
+        this.stats.rasterBarriers++
+      }
+    }
+  }
+
+  setOverlayRasterPasses(passes) {
+    this.overlayRasterPasses = Array.isArray(passes) ? passes : []
+  }
+
+  _ensureCanvasTex(key, canvas) {
+    const gl = this.gl
+    const w = canvas.width || 1
+    const h = canvas.height || 1
+    let rec = this.canvasTexCache.get(key)
+    if (!rec) {
+      const tex = gl.createTexture()
+      gl.bindTexture(gl.TEXTURE_2D, tex)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      rec = { tex, w: 0, h: 0, canvas: null }
+      this.canvasTexCache.set(key, rec)
+    }
+    if (rec.canvas !== canvas || rec.w !== w || rec.h !== h) {
+      gl.bindTexture(gl.TEXTURE_2D, rec.tex)
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas)
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+      rec.w = w
+      rec.h = h
+      rec.canvas = canvas
+    }
+    return rec
   }
 
   captureThumbnailDataUrl(w = 320, h = 180) {

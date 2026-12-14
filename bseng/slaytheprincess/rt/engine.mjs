@@ -173,6 +173,7 @@ export class BSEngine {
       hash: boot.hash,
       defaults: boot.defaults,
       functions: boot.functions,
+      pyIrFunctions: boot.pyIrFunctions || null,
       labels: boot.labels,
       code: [],
     }
@@ -446,29 +447,17 @@ export class BSEngine {
     this.backlog = []
     this._stepInFlight = false
     this.audio?.stopAll()
-    const fakeProgram = {
-      version: 1,
-      hash: this.boot.hash,
-      defaults: this.boot.defaults,
-      functions: this.boot.functions,
-      labels: this.boot.labels,
-      code: [],
-    }
-    const prevLang = this.vm.s.vars["_preferences.language"]
-    const prevQuick = this.vm.s.vars["persistent.quick_menu"]
-    this.vm = new VM(fakeProgram, null, {
-      project: true,
-      entry: label || this.boot.entry || "start",
-      host: this._buildHost(),
-    })
-    this.vm.s.vars["_preferences.language"] = prevLang
-    this.vm.s.vars["persistent.quick_menu"] = prevQuick ?? true
+    // Exact Ren'Py New Game lifecycle on VersionedObjectGraph:
+    // resets all default store variables & mutation log, while preserving initVars,
+    // ALL persistent.* (gallery unlocks, deaths, settings), and ALL preferences.*!
+    this.vm.resetForNewGame(label || this.boot.entry || "start")
+    if (this.vm.s.vars["persistent.quick_menu"] == null) this.vm.s.vars["persistent.quick_menu"] = true
     this.vm.s.vars["quick_menu"] = true
-    this.vm.s.vars["persistent.parallax_on"] = true
-    this.vm.s.vars["persistent.flickering"] = true
-    this.vm.s.vars["persistent.ctc"] = true
-    this.vm.s.vars["persistent.performance_mode"] = false
-    this.vm.s.vars["preferences.afm_enable"] = false
+    if (this.vm.s.vars["persistent.parallax_on"] == null) this.vm.s.vars["persistent.parallax_on"] = true
+    if (this.vm.s.vars["persistent.flickering"] == null) this.vm.s.vars["persistent.flickering"] = true
+    if (this.vm.s.vars["persistent.ctc"] == null) this.vm.s.vars["persistent.ctc"] = true
+    if (this.vm.s.vars["persistent.performance_mode"] == null) this.vm.s.vars["persistent.performance_mode"] = false
+    if (this.vm.s.vars["preferences.afm_enable"] == null) this.vm.s.vars["preferences.afm_enable"] = false
     return this.start(label || this.boot.entry || "start")
   }
 
@@ -538,9 +527,9 @@ export class BSEngine {
 
   async _stepInner(choice = null) {
     if (this.current && this.current.type !== "end" && this.current.type !== "pause") {
-      this.history.push(this.snapshot())
-      if (this.history.length > 60) this.history.shift()
-      this.redoHistory = []
+      // O(delta) VersionedObjectGraph checkpoint — records ONLY scene/audio meta + logPos!
+      // Zero full-store cloning per click!
+      this.vm.checkpoint(this._captureSceneMeta())
     }
     const vm = this.vm
     const s = vm.s
@@ -1373,28 +1362,8 @@ export class BSEngine {
     this._raf = requestAnimationFrame(tick)
   }
 
-  rollback() {
-    if (!this.history.length) return false
-    const prev = this.history.pop()
-    if (!this.redoHistory) this.redoHistory = []
-    this.redoHistory.push(this.snapshot())
-    if (this.redoHistory.length > 60) this.redoHistory.shift()
-    this.restore(prev, { isRollback: true })
-    return true
-  }
-
-  rollforward() {
-    if (!this.redoHistory?.length) return false
-    const next = this.redoHistory.pop()
-    this.history.push(this.snapshot())
-    if (this.history.length > 60) this.history.shift()
-    this.restore(next, { isRollback: true })
-    return true
-  }
-
-  snapshot() {
+  _captureSceneMeta() {
     return {
-      vm: this.vm.snapshot(),
       activeChunkId: this.activeChunkId,
       layers: [...this.layers.entries()].map(([k, list]) => [
         k,
@@ -1413,42 +1382,21 @@ export class BSEngine {
       audio: this.audio?.snapshot() || {},
       current: this.current ? structuredClone(this.current) : null,
       lastSay: this.lastSay ? structuredClone(this.lastSay) : null,
-      lang: this.lang,
     }
   }
 
-  async restore(snap, { isRollback = false } = {}) {
-    // Trap 5 (Exact Ren'Py Rollback Semantics): persistent.*, preferences.*, _preferences.*,
-    // and active language NEVER roll back on renpy.rollback()!
-    let preservedNonRollback = null
-    const preservedLang = this.lang
-    if (isRollback && this.vm?.s?.vars) {
-      preservedNonRollback = {}
-      for (const [k, v] of Object.entries(this.vm.s.vars)) {
-        if (k.startsWith("persistent.") || k.startsWith("preferences.") || k.startsWith("_preferences.")) {
-          preservedNonRollback[k] = structuredClone(v)
-        }
-      }
-    }
-    this.vm.restore(snap.vm)
-    if (preservedNonRollback) {
-      for (const [k, v] of Object.entries(preservedNonRollback)) {
-        this.vm.s.vars[k] = v
-      }
-      this.lang = preservedLang
-    } else {
-      this.lang = snap.lang || this.lang
-    }
-    const needed = new Set([snap.activeChunkId, this.chunkIdForPc(this.vm.s.pc)])
-    for (const [, list] of snap.layers || []) for (const it of list) if (it.chunkId) needed.add(it.chunkId)
+  async _applySceneMeta(meta) {
+    if (!meta) return
+    const needed = new Set([meta.activeChunkId, this.chunkIdForPc(this.vm.s.pc)])
+    for (const [, list] of meta.layers || []) for (const it of list) if (it.chunkId) needed.add(it.chunkId)
     await Promise.all([...needed].filter(Boolean).map((cid) => this.ensureChunk(cid)))
     if (this.lang === "ru") {
       await Promise.all([...needed].filter(Boolean).map((cid) => this.ensureRuChunk(cid)))
     }
-    this.activeChunkId = snap.activeChunkId || this.chunkIdForPc(this.vm.s.pc)
+    this.activeChunkId = meta.activeChunkId || this.chunkIdForPc(this.vm.s.pc)
     this.layers = new Map(this.layerOrder.map((l) => [l, []]))
     this.tagLayer.clear()
-    for (const [layer, list] of snap.layers || []) {
+    for (const [layer, list] of meta.layers || []) {
       this.layers.set(
         layer,
         list.map((it) => {
@@ -1457,14 +1405,75 @@ export class BSEngine {
         }),
       )
     }
-    this.overlayText = snap.overlayText || null
-    this.activeScreens = new Map(snap.activeScreens || [])
+    this.overlayText = meta.overlayText || null
+    this.activeScreens = new Map(meta.activeScreens || [])
     this.onOverlayText(this.overlayText ? this.localizeStr(this.activeChunkId, this.overlayText) : null)
-    this.audio?.restore(snap.audio)
-    this.current = snap.current ? structuredClone(snap.current) : null
-    this.lastSay = snap.lastSay ? structuredClone(snap.lastSay) : null
+    this.audio?.restore(meta.audio)
+    this.current = meta.current ? structuredClone(meta.current) : null
+    this.lastSay = meta.lastSay ? structuredClone(meta.lastSay) : null
     this._prefetchSuccessors(this.activeChunkId)
     this.onState(this.current)
+  }
+
+  rollback() {
+    if (!this.vm.graph.canRollback()) return false
+    // Save current forward scene meta on the redo stack top so rollforward restores exact UI state too
+    const forwardMeta = this._captureSceneMeta()
+    const prevMeta = this.vm.rollback()
+    if (this.vm.graph._redoStack.length) {
+      const topRedo = this.vm.graph._redoStack[this.vm.graph._redoStack.length - 1]
+      topRedo._forwardSceneMeta = forwardMeta
+      topRedo._forwardPc = this.vm.s.pc // overwritten below with pre-rollback pc
+    }
+    this._redoSceneMetas = this._redoSceneMetas || []
+    this._redoSceneMetas.push(forwardMeta)
+    this._applySceneMeta(prevMeta)
+    return true
+  }
+
+  rollforward() {
+    if (!this.vm.graph.canRollforward()) return false
+    this.vm.rollforward()
+    const nextMeta = this._redoSceneMetas?.pop() || null
+    if (nextMeta) {
+      this._applySceneMeta(nextMeta)
+    } else {
+      this.onState(this.current)
+    }
+    return true
+  }
+
+  coreTrace() {
+    return {
+      ...this.vm.trace,
+      heapObjects: this.vm.graph._heap.size,
+      mutationLogEntries: this.vm.graph._log.length,
+      checkpointsDepth: this.vm.graph._checkpoints.length,
+      redoDepth: this.vm.graph._redoStack.length,
+      initVarCount: Object.keys(this.vm.graph.initVars).length,
+      defaultSpecCount: Object.keys(this.vm.graph.defaultSpecs).length,
+      persistentCount: Object.keys(this.vm.graph.persistent).length,
+    }
+  }
+
+  snapshot() {
+    return {
+      vm: this.vm.snapshot(),
+      ...this._captureSceneMeta(),
+      lang: this.lang,
+    }
+  }
+
+  async restore(snap, { isRollback = false, preservePersistent = false } = {}) {
+    const preservedLang = this.lang
+    this.vm.restore(snap.vm, { preservePersistent: isRollback || preservePersistent })
+    if (isRollback) {
+      this.lang = preservedLang
+    } else {
+      this.lang = snap.lang || this.lang
+    }
+    this._redoSceneMetas = []
+    await this._applySceneMeta(snap)
   }
 
   saveSlot(slotId) {
@@ -1481,7 +1490,9 @@ export class BSEngine {
   async loadSlot(slotId) {
     const rec = this.saveSlots[slotId]
     if (!rec?.snap) return false
-    await this.restore(rec.snap)
+    // Exact Ren'Py Load semantics: restores store + obj_id aliasing + call stack + RNG,
+    // WITHOUT clobbering newer global persistent.* progress or user preferences.*!
+    await this.restore(rec.snap, { preservePersistent: true })
     return true
   }
 

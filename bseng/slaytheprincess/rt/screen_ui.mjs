@@ -2,23 +2,16 @@
 // Renders any compiled game's `ui.json` declaratively in exact 1920x1080 virtual coordinates
 // (uniformly scaled to viewport), with zero game-specific hand-coded HTML layouts.
 import { renderRichText, stripTags } from "./engine.mjs"
+import { pyTruth } from "./py_rt.mjs"
+import { layoutNode, resolvePos, flattenBoxes, defaultMeasureText } from "./layout.mjs"
+import { planRenderPasses, rasterizeSubtreeToCanvas } from "./render_ir.mjs"
 
 const V_W = 1920
 const V_H = 1080
 const MOVIE_WEB_MAX_BYTES = 25 * 1024 * 1024
 
-function truth(v) {
-  if (v === null || v === undefined || v === false || v === 0 || v === "") return false
-  if (Array.isArray(v)) return v.length > 0
-  if (v instanceof Set) return v.size > 0
-  if (typeof v === "object") return Object.keys(v).length > 0
-  return true
-}
-
-function posPx(val, total) {
-  if (val === 0) return 0
-  return Math.abs(val) <= 1.0 ? val * total : val
-}
+const truth = pyTruth
+const posPx = resolvePos
 
 function outlinesToTextShadow(outlines) {
   if (!Array.isArray(outlines) || !outlines.length) return ""
@@ -67,11 +60,13 @@ function formatSlotTime(ts) {
 
 export class ScreenUI {
   constructor({ root, engine, ui, fetchAsset, localBootUrl = "./boot/", mainMenuVideoUrl = null, cursorTarget = null, onActionHook }) {
-    this.root = root // 1920x1080 virtual DOM container
+    this.root = root // Virtual resolution DOM container (from config.screen_width x screen_height)
     this.engine = engine
     this.ui = ui
+    this.vW = Number(ui?.config?.screen_width || engine?.boot?.screenSize?.[0]) || V_W
+    this.vH = Number(ui?.config?.screen_height || engine?.boot?.screenSize?.[1]) || V_H
     this.fetchAsset = fetchAsset
-    this.localBootUrl = localBootUrl
+    this.localBootUrl = typeof location !== "undefined" ? new URL(localBootUrl, location.href).href : localBootUrl
     this.mainMenuVideoUrl = mainMenuVideoUrl
     this.cursorTarget = cursorTarget || root.parentElement || document.body
     this.onActionHook = onActionHook || (() => {})
@@ -104,12 +99,25 @@ export class ScreenUI {
     this.toastTimer = null
     this.keyBindings = []
 
+    // Deterministic Layout Engine + Hybrid Render IR live telemetry & cache
+    this.lastScreenIRs = new Map()
+    this._measureCanvas = typeof document !== "undefined" ? document.createElement("canvas") : null
+    this._measureCtx = this._measureCanvas ? this._measureCanvas.getContext("2d") : null
+    this.layoutTrace = {
+      screensLaidOut: 0,
+      boxesComputed: 0,
+      placementCalls: 0,
+      barrierPasses: 0,
+      domAbsolutePasses: 0,
+      webglPasses: 0,
+    }
+
     // Clean base styles for the virtual 1920x1080 layer (matching Ren'Py FreeType grayscale AA, never bold)
     this.root.style.position = "absolute"
     this.root.style.left = "0"
     this.root.style.top = "0"
-    this.root.style.width = V_W + "px"
-    this.root.style.height = V_H + "px"
+    this.root.style.width = this.vW + "px"
+    this.root.style.height = this.vH + "px"
     this.root.style.transformOrigin = "0 0"
     this.root.style.pointerEvents = "none"
     this.root.style.userSelect = "none"
@@ -140,9 +148,9 @@ export class ScreenUI {
   }
 
   fitTo(wrapW, wrapH) {
-    const scale = Math.min(wrapW / V_W, wrapH / V_H)
-    const ox = (wrapW - V_W * scale) * 0.5
-    const oy = (wrapH - V_H * scale) * 0.5
+    const scale = Math.min(wrapW / this.vW, wrapH / this.vH)
+    const ox = (wrapW - this.vW * scale) * 0.5
+    const oy = (wrapH - this.vH * scale) * 0.5
     this.root.style.transform = `translate(${ox.toFixed(2)}px, ${oy.toFixed(2)}px) scale(${scale.toFixed(6)})`
   }
 
@@ -1134,15 +1142,17 @@ export class ScreenUI {
   // ---------- Styling & Layout Helpers (Virtual 1920x1080 Pixels) ----------
 
   _applyPlacement(el, st, parentLayout) {
-    if (st.xsize != null) el.style.width = posPx(st.xsize, V_W) + "px"
-    if (st.ysize != null) el.style.height = posPx(st.ysize, V_H) + "px"
+    if (st.xsize != null) el.style.width = posPx(st.xsize, this.vW) + "px"
+    if (st.ysize != null) el.style.height = posPx(st.ysize, this.vH) + "px"
     if (st.xysize && Array.isArray(st.xysize)) {
-      el.style.width = st.xysize[0] + "px"
-      el.style.height = st.xysize[1] + "px"
+      el.style.width = posPx(st.xysize[0], this.vW) + "px"
+      el.style.height = posPx(st.xysize[1], this.vH) + "px"
     }
-    if (st.xmaximum != null) el.style.maxWidth = posPx(st.xmaximum, V_W) + "px"
-    if (st.xminimum != null) el.style.minWidth = posPx(st.xminimum, V_W) + "px"
-    if (st.min_width != null) el.style.minWidth = posPx(st.min_width, V_W) + "px"
+    if (st.xmaximum != null) el.style.maxWidth = posPx(st.xmaximum, this.vW) + "px"
+    if (st.ymaximum != null) el.style.maxHeight = posPx(st.ymaximum, this.vH) + "px"
+    if (st.xminimum != null) el.style.minWidth = posPx(st.xminimum, this.vW) + "px"
+    if (st.yminimum != null) el.style.minHeight = posPx(st.yminimum, this.vH) + "px"
+    if (st.min_width != null) el.style.minWidth = posPx(st.min_width, this.vW) + "px"
     if (st.xfill) el.style.width = "100%"
     if (st.yfill) el.style.height = "100%"
     if (Array.isArray(st.padding)) {
@@ -1164,6 +1174,7 @@ export class ScreenUI {
     if (st.top_margin != null) el.style.marginTop = st.top_margin + "px"
     if (st.bottom_margin != null) el.style.marginBottom = st.bottom_margin + "px"
 
+    this.layoutTrace.placementCalls++
     const hasPos = st.xpos != null || st.ypos != null || st.xalign != null || st.yalign != null
     if (parentLayout === "viewport") {
       // Ren'Py Viewport places its direct child at (0, 0) of the scrollable area, ignoring xpos/ypos.
@@ -1520,8 +1531,8 @@ export class ScreenUI {
         el.style.display = "flex"
         el.style.flexDirection = "column"
         if (baseStyleName === "game_menu_outer_frame") {
-          el.style.width = V_W + "px"
-          el.style.height = V_H + "px"
+          el.style.width = this.vW + "px"
+          el.style.height = this.vH + "px"
           el.style.pointerEvents = "auto"
         } else if (baseStyleName === "game_menu_content_frame") {
           el.style.flex = "1 1 auto"
@@ -2004,6 +2015,251 @@ export class ScreenUI {
     }
   }
 
+  _measureTextLive(text, style = {}, maxW = this.vW) {
+    if (!this._measureCtx) return defaultMeasureText(text, style, maxW)
+    const str = String(text ?? "")
+    const size = Number(style.size) || 36
+    const lineH = Math.ceil(size * 1.26) + (Number(style.line_spacing) || 0)
+    if (!str) return { w: 0, h: lineH }
+    const fam = this._fontFamilyFor(style.font || this._activeGui().text_font)
+    this._measureCtx.font = `${style.italic ? "italic " : ""}${style.bold ? "700 " : "400 "}${size}px ${fam}`
+    const rawLines = str.split("\n")
+    let totalLines = 0
+    let maxLineW = 0
+    for (const raw of rawLines) {
+      const wFull = this._measureCtx.measureText(raw).width
+      if (wFull <= maxW || maxW <= 0) {
+        maxLineW = Math.max(maxLineW, wFull)
+        totalLines += 1
+      } else {
+        const words = raw.split(/\s+/)
+        let line = ""
+        let count = 1
+        for (const word of words) {
+          const test = line ? line + " " + word : word
+          const tw = this._measureCtx.measureText(test).width
+          if (line && tw > maxW) {
+            maxLineW = Math.max(maxLineW, this._measureCtx.measureText(line).width)
+            line = word
+            count++
+          } else {
+            line = test
+          }
+        }
+        maxLineW = Math.max(maxLineW, this._measureCtx.measureText(line).width)
+        totalLines += count
+      }
+    }
+    return { w: Math.min(maxW, Math.ceil(maxLineW)), h: Math.ceil(totalLines * lineH) }
+  }
+
+  // Evaluate SL2 AST into a backend-agnostic LayoutSpec for layout.mjs + render_ir.mjs!
+  _slNodesToLayoutChildren(nodes, scope, ctx, out = []) {
+    for (const node of nodes || []) {
+      if (!node) continue
+      if (node.op === "if") {
+        for (const [cond, body] of node.b || []) {
+          if (cond === null || truth(this._eval(cond, scope))) {
+            this._slNodesToLayoutChildren(body, scope, ctx, out)
+            break
+          }
+        }
+        continue
+      }
+      if (node.op === "for") {
+        const seq = this._eval(node.i, scope)
+        const arr = Array.isArray(seq) ? seq : seq instanceof Set ? Array.from(seq) : []
+        for (const item of arr) {
+          const sub = Object.create(scope)
+          if (Array.isArray(node.v)) node.v.forEach((vn, idx) => { sub[vn] = Array.isArray(item) ? item[idx] : item })
+          else sub[node.v] = item
+          this._slNodesToLayoutChildren(node.c, sub, ctx, out)
+        }
+        continue
+      }
+      if (node.op === "use") {
+        const target = this.ui.screens?.[node.t]
+        if (!target) continue
+        const useScope = Object.create(scope)
+        const posVals = []
+        const kwVals = {}
+        for (const [k, expr] of node.a || []) {
+          if (k === null) posVals.push(this._eval(expr, scope))
+          else kwVals[k] = this._eval(expr, scope)
+        }
+        ;(target.params || []).forEach(([pname, defExpr], idx) => {
+          if (pname in kwVals) useScope[pname] = kwVals[pname]
+          else if (idx < posVals.length) useScope[pname] = posVals[idx]
+          else useScope[pname] = defExpr ? this._eval(defExpr, scope) : null
+        })
+        const usePrefix = node.kw?.style_prefix ? this._eval(node.kw.style_prefix, scope) : ctx.stylePrefix
+        const subCtx = Object.assign({}, ctx, {
+          screenName: node.t,
+          stylePrefix: target.kw?.style_prefix ? this._eval(target.kw.style_prefix, useScope) : usePrefix,
+          transclude: node.c || [],
+          transcludeScope: scope,
+          transcludeStylePrefix: usePrefix,
+          transcludeScreenName: ctx.screenName,
+        })
+        this._slNodesToLayoutChildren(target.c, useScope, subCtx, out)
+        continue
+      }
+      if (node.op === "transclude") {
+        if (ctx.transclude) {
+          const tCtx = Object.assign({}, ctx, {
+            stylePrefix: ctx.transcludeStylePrefix ?? null,
+            screenName: ctx.transcludeScreenName || ctx.screenName,
+          })
+          this._slNodesToLayoutChildren(ctx.transclude, ctx.transcludeScope || scope, tCtx, out)
+        }
+        continue
+      }
+      if (node.op !== "disp") continue
+      const kind = node.k
+      if (kind === "key" || kind === "on" || kind === "timer") continue
+      const kw = this._evalKw(node.kw, scope)
+      const pos = (node.p || []).map((e) => this._eval(e, scope))
+      const stylePrefix = kw.style_prefix ?? ctx.stylePrefix
+      const baseStyleName = kw.style || node.s || kind
+      const st = this._resolveStyle(baseStyleName, kw.style ? null : stylePrefix, kw)
+
+      // Detect shader/blur transform attached via `at` or direct kw
+      let shaderProp = null
+      if (Number(kw.blur) > 0.25) shaderProp = { kind: "blur", radius: Number(kw.blur) }
+      else if (typeof kw.shader === "string" && kw.shader) shaderProp = { kind: "custom", name: kw.shader }
+      else if (kw.at) {
+        const atList = Array.isArray(kw.at) ? kw.at : [kw.at]
+        for (const tn of atList) {
+          const tfDef = this.ui?.transforms?.[tn]
+          if (tfDef?.shader) { shaderProp = { kind: "custom", name: tfDef.shader }; break }
+          if (Number(tfDef?.blur) > 0.25) { shaderProp = { kind: "blur", radius: Number(tfDef.blur) }; break }
+        }
+      }
+
+      const props = Object.assign({}, st, shaderProp ? { shader: shaderProp } : null)
+      const subCtx = Object.assign({}, ctx, { stylePrefix })
+
+      if (kind === "null") {
+        out.push({ kind: "null", id: kw.id || null, props: { ...props, width: kw.width ?? 0, height: kw.height ?? 0 } })
+      } else if (kind === "text") {
+        const txt = stripTags(this._interpolate(pos[0] ?? "", scope))
+        out.push({ kind: "text", id: kw.id || null, text: txt, props })
+      } else if (kind === "textbutton") {
+        const txt = stripTags(this._interpolate(pos[0] ?? "", scope))
+        const tst = this._resolveStyle(`${baseStyleName}_text`, kw.style ? null : stylePrefix, kw)
+        out.push({ kind: "textbutton", id: kw.id || null, text: txt, props, textProps: tst })
+      } else if (kind === "bar" || kind === "vbar") {
+        out.push({ kind, id: kw.id || null, props })
+      } else if (kind === "add") {
+        const src = typeof pos[0] === "string" ? pos[0] : ""
+        out.push({ kind: "image", id: kw.id || null, src, props })
+      } else if (kind === "grid") {
+        out.push({
+          kind: "grid",
+          id: kw.id || null,
+          cols: Number(pos[0]) || 1,
+          rows: Number(pos[1]) || undefined,
+          props,
+          children: this._slNodesToLayoutChildren(node.c, scope, subCtx, []),
+        })
+      } else if (kind === "viewport" || kind === "vpgrid") {
+        out.push({
+          kind: "viewport",
+          id: kw.id || null,
+          props,
+          children: this._slNodesToLayoutChildren(node.c, scope, subCtx, []),
+        })
+      } else {
+        const isFrame = kind === "window" && (node.s === "frame" || String(baseStyleName).endsWith("_frame"))
+        const mappedKind = isFrame ? "frame" : (kind === "window" || kind === "vbox" || kind === "hbox" || kind === "button" ? kind : "fixed")
+        out.push({
+          kind: mappedKind,
+          id: kw.id || null,
+          props,
+          children: this._slNodesToLayoutChildren(node.c, scope, subCtx, []),
+        })
+      }
+    }
+    return out
+  }
+
+  _runDeterministicLayoutPass(screenName, sc, scope, ctx, rasterOut) {
+    try {
+      const spec = {
+        kind: "fixed",
+        id: `screen:${screenName}`,
+        props: { xsize: this.vW, ysize: this.vH },
+        children: this._slNodesToLayoutChildren(sc.c, scope, ctx, []),
+      }
+      const ir = layoutNode(spec, this.vW, this.vH, {
+        measureText: (txt, st, maxW) => this._measureTextLive(txt, st, maxW),
+        imageDims: (src) => this.imgDims.get(String(src).toLowerCase()) || [100, 100],
+      })
+      const boxes = flattenBoxes(ir)
+      const passes = planRenderPasses(ir)
+      this.lastScreenIRs.set(screenName, { ir, boxes, passes })
+      this.layoutTrace.screensLaidOut++
+      this.layoutTrace.boxesComputed += boxes.length
+      for (const p of passes) {
+        if (p.backend === "webgl_rasterized_subtree") {
+          this.layoutTrace.barrierPasses++
+          const canvas = rasterizeSubtreeToCanvas(p.subtree, {
+            dpr: 1,
+            resolveFont: (f) => this._fontFamilyFor(f || this._activeGui().text_font),
+          })
+          rasterOut.push({
+            key: `screen_${screenName}_${rasterOut.length}`,
+            canvas,
+            x: p.x,
+            y: p.y,
+            w: p.w,
+            h: p.h,
+            alpha: p.alpha,
+            shader: p.shader,
+          })
+        } else if (p.backend === "dom_absolute") {
+          this.layoutTrace.domAbsolutePasses++
+        } else {
+          this.layoutTrace.webglPasses++
+        }
+      }
+      return { ir, boxes, passes }
+    } catch {
+      return null
+    }
+  }
+
+  // Trigger a live Hybrid Render IR Rasterization Barrier test or blurred overlay subtree in WebGL2!
+  renderOverlayWithBarrier(spec) {
+    const ir = layoutNode(spec, this.vW, this.vH, {
+      measureText: (txt, st, maxW) => this._measureTextLive(txt, st, maxW),
+      imageDims: (src) => this.imgDims.get(String(src).toLowerCase()) || [100, 100],
+    })
+    const passes = planRenderPasses(ir)
+    const rasterPasses = []
+    for (const p of passes) {
+      if (p.backend === "webgl_rasterized_subtree") {
+        this.layoutTrace.barrierPasses++
+        const canvas = rasterizeSubtreeToCanvas(p.subtree, {
+          dpr: 1,
+          resolveFont: (f) => this._fontFamilyFor(f || this._activeGui().text_font),
+        })
+        rasterPasses.push({
+          key: `overlay_barrier_${rasterPasses.length}`,
+          canvas,
+          x: p.x,
+          y: p.y,
+          w: p.w,
+          h: p.h,
+          alpha: p.alpha,
+          shader: p.shader,
+        })
+      }
+    }
+    this.engine.stage?.setOverlayRasterPasses(rasterPasses)
+    return { ir, passes, rasterCount: rasterPasses.length }
+  }
+
   _mountScreen(screenName, extraScope = {}, extraCtx = {}) {
     const sc = this.ui.screens?.[screenName]
     if (!sc) return
@@ -2011,8 +2267,8 @@ export class ScreenUI {
     layer.dataset.screen = screenName
     layer.style.position = "absolute"
     layer.style.inset = "0"
-    layer.style.width = V_W + "px"
-    layer.style.height = V_H + "px"
+    layer.style.width = this.vW + "px"
+    layer.style.height = this.vH + "px"
     layer.style.pointerEvents = sc.modal?.[1] ? "auto" : "none"
     const scope = Object.assign({}, extraScope, this.screenVars.get(screenName) || {})
     const posArgs = Array.isArray(extraScope?._args) ? extraScope._args : []
@@ -2024,6 +2280,8 @@ export class ScreenUI {
     })
     const stylePrefix = sc.kw?.style_prefix ? this._eval(sc.kw.style_prefix, scope) : (this.ui.styles?.[`${screenName}_label`] || this.ui.styles?.[`${screenName}_button`] ? screenName : null)
     const ctx = Object.assign({ screenName, stylePrefix, layout: "screen", seenTimers: this._renderSeenTimers }, extraCtx)
+    // Run Deterministic Layout Engine + Hybrid Render IR Planner on every live screen!
+    this._runDeterministicLayoutPass(screenName, sc, scope, ctx, this._pendingRasterPasses)
     this._renderNodes(sc.c, layer, scope, ctx)
     this.root.appendChild(layer)
   }
@@ -2032,6 +2290,8 @@ export class ScreenUI {
 
   render() {
     this._renderSeenTimers = new Set()
+    this._pendingRasterPasses = []
+    this.lastScreenIRs.clear()
     this.root.textContent = ""
     const topMenu = this.menuStack[this.menuStack.length - 1] || null
 
@@ -2094,8 +2354,11 @@ export class ScreenUI {
       if (cur?.type !== "call_screen") this._mountScreen("quick_menu")
     }
 
-    // Sync custom game cursor (`config.mouse[default_mouse]`)
+    // Sync custom game cursor (`config.mouse[default_mouse]`) & WebGL2 Hybrid Rasterization Barrier passes
     this._syncCursor()
+    if (this.engine.stage?.setOverlayRasterPasses) {
+      this.engine.stage.setOverlayRasterPasses(this._pendingRasterPasses || [])
+    }
 
     // 5. Render native `screen confirm` modal when open
     if (this.confirmModal) {
