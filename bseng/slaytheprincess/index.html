@@ -145,13 +145,13 @@ import { AudioMixer } from "./rt/audio.mjs"
 import { BSEngine, stringifySnap, parseSnap } from "./rt/engine.mjs"
 import { ScreenUI } from "./rt/screen_ui.mjs"
 
-const BUILD = "bseng-stp-a4"
+const BUILD = "bseng-stp-a5"
 const t0 = performance.now()
 const marks = (window.bsMarks = {})
 const mark = (k) => { marks[k] = +(performance.now() - t0).toFixed(1) }
 const q = new URLSearchParams(location.search)
-const QR_KEY = "bseng-stp-qr-v4"
-const CACHE_NAME = "bseng-stp-a4"
+const QR_KEY = "bseng-stp-qr-v5"
+const CACHE_NAME = "bseng-stp-a5"
 
 const HF_ROOT = getHfBase()
 const BSENG_HF = new URL("bseng/slaytheprincess/", HF_ROOT).href

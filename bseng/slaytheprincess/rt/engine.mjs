@@ -160,6 +160,7 @@ export class BSEngine {
     this.current = null
     this.lastSay = null // for `extend` speaker appending and keeping `screen say` under `screen choice`
     this.history = []
+    this.redoHistory = []
     this.backlog = []
     this._stepInFlight = false
     this._imgIndexCache = new WeakMap() // chunk -> { bySorted, byTag }
@@ -441,6 +442,7 @@ export class BSEngine {
     this.current = null
     this.lastSay = null
     this.history = []
+    this.redoHistory = []
     this.backlog = []
     this._stepInFlight = false
     this.audio?.stopAll()
@@ -537,7 +539,8 @@ export class BSEngine {
   async _stepInner(choice = null) {
     if (this.current && this.current.type !== "end" && this.current.type !== "pause") {
       this.history.push(this.snapshot())
-      if (this.history.length > 40) this.history.shift()
+      if (this.history.length > 60) this.history.shift()
+      this.redoHistory = []
     }
     const vm = this.vm
     const s = vm.s
@@ -1373,7 +1376,19 @@ export class BSEngine {
   rollback() {
     if (!this.history.length) return false
     const prev = this.history.pop()
-    this.restore(prev)
+    if (!this.redoHistory) this.redoHistory = []
+    this.redoHistory.push(this.snapshot())
+    if (this.redoHistory.length > 60) this.redoHistory.shift()
+    this.restore(prev, { isRollback: true })
+    return true
+  }
+
+  rollforward() {
+    if (!this.redoHistory?.length) return false
+    const next = this.redoHistory.pop()
+    this.history.push(this.snapshot())
+    if (this.history.length > 60) this.history.shift()
+    this.restore(next, { isRollback: true })
     return true
   }
 
@@ -1402,9 +1417,28 @@ export class BSEngine {
     }
   }
 
-  async restore(snap) {
+  async restore(snap, { isRollback = false } = {}) {
+    // Trap 5 (Exact Ren'Py Rollback Semantics): persistent.*, preferences.*, _preferences.*,
+    // and active language NEVER roll back on renpy.rollback()!
+    let preservedNonRollback = null
+    const preservedLang = this.lang
+    if (isRollback && this.vm?.s?.vars) {
+      preservedNonRollback = {}
+      for (const [k, v] of Object.entries(this.vm.s.vars)) {
+        if (k.startsWith("persistent.") || k.startsWith("preferences.") || k.startsWith("_preferences.")) {
+          preservedNonRollback[k] = structuredClone(v)
+        }
+      }
+    }
     this.vm.restore(snap.vm)
-    this.lang = snap.lang || this.lang
+    if (preservedNonRollback) {
+      for (const [k, v] of Object.entries(preservedNonRollback)) {
+        this.vm.s.vars[k] = v
+      }
+      this.lang = preservedLang
+    } else {
+      this.lang = snap.lang || this.lang
+    }
     const needed = new Set([snap.activeChunkId, this.chunkIdForPc(this.vm.s.pc)])
     for (const [, list] of snap.layers || []) for (const it of list) if (it.chunkId) needed.add(it.chunkId)
     await Promise.all([...needed].filter(Boolean).map((cid) => this.ensureChunk(cid)))
