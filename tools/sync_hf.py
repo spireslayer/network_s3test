@@ -314,13 +314,14 @@ def stage_bseng(out: Path):
     stp_out = out / "slaytheprincess"
     link(stp_dist / "boot.json.gz", stp_out / "boot.json.gz")
     link(stp_dist / "ui.json.gz", stp_out / "ui.json.gz")
+    link(stp_dist / "main_menu_web.mp4", stp_out / "main_menu_web.mp4")
     for p in sorted((stp_dist / "chunks").glob("*.json.gz")):
         if not p.name.startswith("._"):
             link(p, stp_out / "chunks" / p.name)
     for p in sorted((stp_dist / "chunks" / "ru").glob("*.json.gz")):
         if not p.name.startswith("._"):
             link(p, stp_out / "chunks" / "ru" / p.name)
-    return write_release_manifest(out, "bseng", "bseng-stp-a3")
+    return write_release_manifest(out, "bseng", "bseng-stp-a4")
 
 
 STAGERS = {

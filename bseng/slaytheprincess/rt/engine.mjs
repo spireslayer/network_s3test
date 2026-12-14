@@ -154,12 +154,15 @@ export class BSEngine {
     this.activeChunkId = null
 
     this.layers = new Map(this.layerOrder.map((l) => [l, []]))
+    this.tagLayer = new Map() // Ren'Py sticky tag -> layer tracking
     this.activeScreens.clear()
     this.overlayText = null
     this.current = null
     this.lastSay = null // for `extend` speaker appending and keeping `screen say` under `screen choice`
     this.history = []
     this.backlog = []
+    this._stepInFlight = false
+    this._imgIndexCache = new WeakMap() // chunk -> { bySorted, byTag }
     this.achievements = this._loadAchievements()
     this.saveSlots = this._loadSaveIndex()
     this.stats = { steps: 0, chunksLoaded: 0, chunkPrefetches: 0, barriersHit: 0 }
@@ -182,6 +185,9 @@ export class BSEngine {
     if (this.vm.s.vars["quick_menu"] === undefined) this.vm.s.vars["quick_menu"] = true
     if (this.vm.s.vars["persistent.parallax_on"] === undefined) this.vm.s.vars["persistent.parallax_on"] = true
     if (this.vm.s.vars["persistent.flickering"] === undefined) this.vm.s.vars["persistent.flickering"] = true
+    if (this.vm.s.vars["persistent.ctc"] === undefined) this.vm.s.vars["persistent.ctc"] = true
+    if (this.vm.s.vars["persistent.performance_mode"] === undefined) this.vm.s.vars["persistent.performance_mode"] = false
+    if (this.vm.s.vars["preferences.afm_enable"] === undefined) this.vm.s.vars["preferences.afm_enable"] = false
 
     this._raf = 0
     if (this.stage) this._startLoop()
@@ -429,12 +435,14 @@ export class BSEngine {
     this.inMainMenu = false
     this.backdropOverride = null
     this.layers = new Map(this.layerOrder.map((l) => [l, []]))
+    this.tagLayer.clear()
     this.activeScreens.clear()
     this.overlayText = null
     this.current = null
     this.lastSay = null
     this.history = []
     this.backlog = []
+    this._stepInFlight = false
     this.audio?.stopAll()
     const fakeProgram = {
       version: 1,
@@ -456,6 +464,9 @@ export class BSEngine {
     this.vm.s.vars["quick_menu"] = true
     this.vm.s.vars["persistent.parallax_on"] = true
     this.vm.s.vars["persistent.flickering"] = true
+    this.vm.s.vars["persistent.ctc"] = true
+    this.vm.s.vars["persistent.performance_mode"] = false
+    this.vm.s.vars["preferences.afm_enable"] = false
     return this.start(label || this.boot.entry || "start")
   }
 
@@ -509,6 +520,21 @@ export class BSEngine {
   }
 
   async step(choice = null) {
+    if (this._stepInFlight) return this.current
+    if (choice === null && this.activeScreens.has("disableclick")) return this.current
+    // Ren'Py click semantics: if a non-forced visual transition is mid-flight, finish it cleanly
+    if (choice === null && this.stage?.transition) {
+      this.stage.finishTransition()
+    }
+    this._stepInFlight = true
+    try {
+      return await this._stepInner(choice)
+    } finally {
+      this._stepInFlight = false
+    }
+  }
+
+  async _stepInner(choice = null) {
     if (this.current && this.current.type !== "end" && this.current.type !== "pause") {
       this.history.push(this.snapshot())
       if (this.history.length > 40) this.history.shift()
@@ -559,7 +585,7 @@ export class BSEngine {
         }
         if (vop.op === "pause" && this.stage) {
           const hasVisual = sawOverlayOrVisual || this.activeScreens.size > 0 || !!this.overlayText
-          if (hasVisual && (vop.dur === null || vop.dur >= 0.4)) {
+          if (hasVisual && (vop.dur === null || vop.dur >= 0.35)) {
             s.pc = next
             this.current = { type: "pause", pc, chunk: cid, dur: vop.dur === null ? null : Math.min(vop.dur, 12.0) }
             this.onState(this.current)
@@ -576,7 +602,18 @@ export class BSEngine {
 
       if (op === "say") {
         s.pc = next
-        const [whoKey, rawWhat] = chunk.say[String(pc)] || [null, ""]
+        const sayRec = chunk.say[String(pc)] || [null, ""]
+        const whoKey = sayRec[0]
+        const rawWhat = sayRec[1] ?? ""
+        const interact = sayRec.length >= 3 ? sayRec[2] !== false : true
+
+        const normHex = (c) => {
+          if (typeof c !== "string") return c
+          const t = c.trim()
+          if (t && !t.startsWith("#") && /^[0-9a-fA-F]{3,8}$/.test(t)) return "#" + t
+          return t
+        }
+
         let whoName = null
         let whoColor = "#ffffff"
         let whatColor = "#ffffff"
@@ -606,8 +643,8 @@ export class BSEngine {
         } else {
           const ch = whoKey ? this.boot.characters[whoKey] : null
           whoName = ch ? ch.name : whoKey
-          whoColor = ch?.color || ch?.who_color || "#ffffff"
-          whatColor = ch?.what_color || "#ffffff"
+          whoColor = normHex(ch?.color || ch?.who_color) || "#ffffff"
+          whatColor = normHex(ch?.what_color) || "#ffffff"
           outline = ch?.outline || null
           whatOutlines = ch?.what_outlines || null
           whoOutlines = ch?.who_outlines || null
@@ -618,6 +655,51 @@ export class BSEngine {
         }
 
         const nw = /\{nw\}/.test(rawWhat || "")
+        const visibleText = stripTags(rawWhat).trim()
+
+        // Ren'Py non-interactive Say (e.g. menu caption `Say(interact=False)`):
+        // Never pause for a click; update lastSay only if it carries visible caption text.
+        if (!interact) {
+          if (visibleText) {
+            this.lastSay = {
+              type: "say",
+              pc,
+              chunk: cid,
+              whoKey: charKey,
+              who: whoName,
+              color: whoColor,
+              whatColor,
+              outline,
+              whatOutlines,
+              whoOutlines,
+              whatStyle,
+              whoStyle,
+              whatTextAlign,
+              hideWho,
+              rawWhat,
+              parts: combinedParts,
+              nw: false,
+            }
+          }
+          continue
+        }
+
+        // Silent `{w=N}{nw}` timing beats (e.g. `p "{w=0.3}{nw}"` in Tower):
+        // Execute as a clean timed pause without flashing an empty say box!
+        if (nw && !visibleText) {
+          const wm = /\{w=([0-9.]+)\}/.exec(rawWhat || "")
+          const dur = wm ? parseFloat(wm[1]) : 0.25
+          if (this.stage && dur >= 0.08) {
+            this.current = { type: "pause", pc, chunk: cid, dur: Math.min(dur, 8.0), silent: true }
+            this._runPredict(pc, next, chunk)
+            this.onState(this.current)
+            return this.current
+          }
+          continue
+        }
+
+        const wm = /\{w=([0-9.]+)\}/.exec(rawWhat || "")
+        const waitSec = wm ? parseFloat(wm[1]) : null
         this.current = {
           type: "say",
           pc,
@@ -636,6 +718,7 @@ export class BSEngine {
           rawWhat,
           parts: combinedParts,
           nw,
+          waitSec,
         }
         this.lastSay = this.current
         this.backlog.push({ pc, who: hideWho ? "" : whoName, color: whatColor, rawWhat })
@@ -721,6 +804,7 @@ export class BSEngine {
       for (const imgName of pred.i || []) {
         const res = this._resolveImage(imgName, 0, chunk)
         if (res?.kind === "image" && res.coord) this.stage?.preload(res.coord, 1)
+        else if (res?.kind === "movie" && res.coord) this.stage?.preloadMovie(res.coord, res.loop)
       }
       for (const af of pred.a || []) {
         const coord = this._findAsset(af, chunk)
@@ -747,6 +831,7 @@ export class BSEngine {
       if (vop && (vop.op === "scene" || vop.op === "show") && vop.name?.length) {
         const res = this._resolveImage(vop.name.join(" "), 0, chunk)
         if (res?.kind === "image" && res.coord) this.stage?.preload(res.coord, 1)
+        else if (res?.kind === "movie" && res.coord) this.stage?.preloadMovie(res.coord, res.loop)
       }
       const aop = chunk.audio[String(pc)]
       if (aop && aop.op === "voice" && aop.file) {
@@ -764,10 +849,98 @@ export class BSEngine {
     return this.step()
   }
 
+  _getChunkImgIndex(ch) {
+    if (!ch) return null
+    let idx = this._imgIndexCache.get(ch)
+    if (idx) return idx
+    const bySorted = new Map()
+    const byTag = new Map()
+    for (const k of Object.keys(ch.images || {})) {
+      const parts = k.split(" ")
+      const tag = parts[0]
+      const attrs = parts.slice(1)
+      const sortedKey = tag + "|" + attrs.slice().sort().join(" ")
+      if (!bySorted.has(sortedKey)) bySorted.set(sortedKey, k)
+      if (!byTag.has(tag)) byTag.set(tag, [])
+      byTag.get(tag).push({ name: k, attrs: new Set(attrs), len: attrs.length })
+    }
+    idx = { bySorted, byTag }
+    this._imgIndexCache.set(ch, idx)
+    return idx
+  }
+
+  _lookupCanonicalImage(tag, attrs, preferredChunk) {
+    const exact = attrs.length ? tag + " " + attrs.join(" ") : tag
+    const [direct] = this._findImageSpec(exact, preferredChunk)
+    if (direct) return exact
+    const sortedKey = tag + "|" + attrs.slice().sort().join(" ")
+    const checkList = preferredChunk ? [preferredChunk, ...[...this.chunks.values()].filter((c) => c !== preferredChunk)] : [...this.chunks.values()]
+    for (const ch of checkList) {
+      const idx = this._getChunkImgIndex(ch)
+      const hit = idx?.bySorted.get(sortedKey)
+      if (hit) return hit
+    }
+    return null
+  }
+
+  _resolveShowName(layerName, tag, rawName, preferredChunk) {
+    const parts = (rawName || "").split(" ").filter(Boolean)
+    const attrs = parts.slice(1)
+    // 1. Exact or attribute-order-independent match
+    const direct = this._lookupCanonicalImage(tag, attrs, preferredChunk)
+    if (direct) return direct
+    // 2. Sticky attributes from currently shown image with the same tag (Ren'Py choose_image)
+    const list = this.layers.get(layerName) || []
+    const prev = list.find((it) => it.tag === tag)
+    if (prev?.name) {
+      // Tag-only `show narrator at screenshake` / `show bg at collapse`: preserve current full image name!
+      if (!attrs.length) return prev.name
+      const prevAttrs = prev.name.split(" ").slice(1)
+      const desired = new Set(attrs)
+      const extras = prevAttrs.filter((a) => !desired.has(a))
+      // Try keeping all non-conflicting previous attributes, then dropping one-by-one
+      for (let mask = (1 << Math.min(extras.length, 6)) - 1; mask >= 1; mask--) {
+        const merged = [...attrs]
+        for (let b = 0; b < Math.min(extras.length, 6); b++) {
+          if (mask & (1 << b)) merged.push(extras[b])
+        }
+        const hit = this._lookupCanonicalImage(tag, merged, preferredChunk)
+        if (hit) return hit
+      }
+    }
+    // 3. Minimal-superset fallback (e.g. `mound talk` -> `mound neutral talk`)
+    if (attrs.length) {
+      const checkList = preferredChunk ? [preferredChunk, ...[...this.chunks.values()].filter((c) => c !== preferredChunk)] : [...this.chunks.values()]
+      let best = null
+      for (const ch of checkList) {
+        const cands = this._getChunkImgIndex(ch)?.byTag.get(tag)
+        if (!cands) continue
+        for (const c of cands) {
+          if (attrs.every((a) => c.attrs.has(a))) {
+            const score = c.len * 10 - (c.attrs.has("neutral") ? 2 : 0)
+            if (!best || score < best.score) best = { name: c.name, score }
+          }
+        }
+        if (best) return best.name
+      }
+    }
+    return rawName
+  }
+
+  _extractInheritableProps(props) {
+    const KEEP = ["xpos", "ypos", "xalign", "yalign", "xanchor", "yanchor", "xzoom", "yzoom", "zoom", "rotate", "alpha"]
+    const out = {}
+    for (const k of KEEP) {
+      if (typeof props[k] === "number") out[k] = props[k]
+    }
+    return Object.keys(out).length ? out : null
+  }
+
   _applyVisualOp(vop, chunk) {
     if (vop.op === "show_screen") {
-      if (vop.screen && vop.screen !== "keymap_screen") this.activeScreens.set(vop.screen, {})
-      this.onScreen("show", vop.screen, {})
+      const screenArgs = vop.args?.length ? { _args: vop.args } : {}
+      if (vop.screen && vop.screen !== "keymap_screen") this.activeScreens.set(vop.screen, screenArgs)
+      this.onScreen("show", vop.screen, screenArgs)
       return
     }
     if (vop.op === "hide_screen") {
@@ -792,32 +965,88 @@ export class BSEngine {
       return
     }
     if (vop.op === "pause") return
-    const layerName = vop.layer || "master"
+    const explicitLayer = vop.layer || null
+    const tag = vop.tag || (vop.name && vop.name[0])
+    let layerName = explicitLayer || "master"
+    // Ren'Py sticky layer lookup: if hide/show omits onlayer and tag lives on another layer, target it
+    if (!explicitLayer && (vop.op === "hide" || vop.op === "show") && tag) {
+      const masterList = this.layers.get("master") || []
+      if (!masterList.some((it) => it.tag === tag)) {
+        const sticky = this.tagLayer.get(tag)
+        if (sticky && (this.layers.get(sticky) || []).some((it) => it.tag === tag)) {
+          layerName = sticky
+        }
+      }
+    }
     if (!this.layers.has(layerName)) this.layers.set(layerName, [])
     const list = this.layers.get(layerName)
+    const now = performance.now()
+
     if (vop.op === "scene") {
       if (layerName === "master" && this.overlayText) {
         this.overlayText = null
         this.onOverlayText(null)
       }
+      for (const old of list) {
+        if (this.tagLayer.get(old.tag) === layerName) this.tagLayer.delete(old.tag)
+      }
       list.length = 0
       if (vop.name && vop.name.length) {
-        const full = vop.name.join(" ")
-        list.push(this._makeLayerItem(vop.tag || vop.name[0], full, vop.at || [], vop.zorder ?? 0, chunk.id, vop.atl))
+        const rawFull = vop.name.join(" ")
+        const full = this._resolveShowName(layerName, tag, rawFull, chunk)
+        list.push(this._makeLayerItem(tag, full, vop.at || [], vop.zorder ?? 0, chunk.id, vop.atl, null, now))
+        this.tagLayer.set(tag, layerName)
       }
     } else if (vop.op === "show") {
-      const full = (vop.name || []).join(" ")
-      const tag = vop.tag || (vop.name && vop.name[0])
+      const rawFull = (vop.name || []).join(" ")
+      const full = this._resolveShowName(layerName, tag, rawFull, chunk)
       const idx = list.findIndex((it) => it.tag === tag)
-      const prevAt = idx >= 0 && (!vop.at || !vop.at.length) ? list[idx].at : vop.at || []
-      const item = this._makeLayerItem(tag, full, prevAt, vop.zorder ?? (idx >= 0 ? list[idx].zorder : 0), chunk.id, vop.atl)
-      if (idx >= 0) list[idx] = item
-      else list.push(item)
+      const prev = idx >= 0 ? list[idx] : null
+      const hasNewAt = !!(vop.at && vop.at.length)
+      const hasNewAtl = !!vop.atl
+      const atChanged = hasNewAt || hasNewAtl
+      let nextAt = hasNewAt ? vop.at : prev ? prev.at : []
+      let nextAtl = hasNewAtl ? vop.atl : !hasNewAt && prev ? prev.inlineAtl : null
+      let inheritedProps = prev ? prev.inheritedProps || null : null
+      let startMs = now
+
+      if (prev) {
+        if (atChanged) {
+          // Ren'Py Transform.take_state(old): preserve static placement/scale/alpha from previous transform!
+          const prevEval = this._evalTransformProps(prev.at, prev.inlineAtl, now - prev.startMs, prev.inheritedProps)
+          inheritedProps = this._extractInheritableProps(prevEval.props)
+          startMs = now
+        } else {
+          // Same transform (e.g. talk <-> neutral swap): keep animation phase so sprites/doors NEVER jerk!
+          startMs = prev.startMs
+        }
+      }
+
+      const item = this._makeLayerItem(
+        tag,
+        full,
+        nextAt,
+        vop.zorder ?? (prev ? prev.zorder : 0),
+        chunk.id,
+        nextAtl,
+        inheritedProps,
+        startMs,
+      )
+      if (idx >= 0) {
+        list[idx] = item
+      } else if (vop.behind?.length) {
+        const bIdx = list.findIndex((it) => vop.behind.includes(it.tag))
+        if (bIdx >= 0) list.splice(bIdx, 0, item)
+        else list.push(item)
+      } else {
+        list.push(item)
+      }
+      this.tagLayer.set(tag, layerName)
       list.sort((a, b) => (a.zorder || 0) - (b.zorder || 0))
     } else if (vop.op === "hide") {
-      const tag = vop.tag || (vop.name && vop.name[0])
       const idx = list.findIndex((it) => it.tag === tag)
       if (idx >= 0) list.splice(idx, 1)
+      if (this.tagLayer.get(tag) === layerName) this.tagLayer.delete(tag)
     } else if (vop.op === "with" && vop.tr) {
       let maskCoord = null
       if (vop.tr.kind === "imagedissolve" && vop.tr.img) {
@@ -847,12 +1076,22 @@ export class BSEngine {
     }
   }
 
-  _makeLayerItem(tag, name, at, zorder, chunkId, inlineAtl = null) {
-    const item = { tag, name, at: at || [], zorder: zorder || 0, chunkId, inlineAtl, startMs: performance.now() }
+  _makeLayerItem(tag, name, at, zorder, chunkId, inlineAtl = null, inheritedProps = null, startMs = null) {
+    const item = {
+      tag,
+      name,
+      at: at || [],
+      zorder: zorder || 0,
+      chunkId,
+      inlineAtl,
+      inheritedProps: inheritedProps || null,
+      startMs: startMs != null ? startMs : performance.now(),
+    }
     const chunk = this.chunks.get(chunkId)
     if (chunk) {
       const res = this._resolveImage(name, 0, chunk)
-      if (res?.kind === "image" && res.coord) this.stage?.preload(res.coord)
+      if (res?.kind === "image" && res.coord) this.stage?.preload(res.coord, 0)
+      else if (res?.kind === "movie" && res.coord) this.stage?.preloadMovie(res.coord, res.loop)
     }
     return item
   }
@@ -929,8 +1168,8 @@ export class BSEngine {
     return shader
   }
 
-  _evalTransformProps(atList, inlineAtl, elapsedMs) {
-    const props = {}
+  _evalTransformProps(atList, inlineAtl, elapsedMs, inheritedProps = null) {
+    const props = inheritedProps ? Object.assign({}, inheritedProps) : {}
     const uniforms = {}
     let shader = null
     for (const rawTf of atList || []) {
@@ -994,7 +1233,20 @@ export class BSEngine {
     }
     if (spec.kind === "movie") {
       const coord = this._findAsset(spec.play, owner) || this.findUiAsset(spec.play)
-      return coord ? { kind: "movie", coord, loop: spec.loop !== false } : null
+      if (!coord) return null
+      let startCoord = null
+      if (spec.start_image) {
+        const sub = this._resolveImage(spec.start_image, 0, owner, depth + 1)
+        if (sub?.kind === "image" && sub.coord) startCoord = sub.coord
+      }
+      return {
+        kind: "movie",
+        coord,
+        loop: spec.loop !== false,
+        sideMask: !!spec.side_mask,
+        size: Array.isArray(spec.size) ? spec.size : null,
+        startCoord,
+      }
     }
     if (spec.kind === "switch") {
       for (const [cond, ref] of spec.branches) {
@@ -1017,19 +1269,17 @@ export class BSEngine {
     }
     if (spec.kind === "at") {
       const sub = this._resolveImage(spec.src, elapsedMs, owner, depth + 1)
-      if (sub && spec.transform) {
-        const uniforms = sub.uniforms || {}
-        const extraProps = {}
-        const sh = this._applyShaderTransform(spec.transform, extraProps, uniforms)
-        if (sh) sub.shader = sh
-        sub.uniforms = uniforms
-        if (Object.keys(extraProps).length) sub.extraProps = Object.assign(sub.extraProps || {}, extraProps)
+      const tfList = Array.isArray(spec.transforms) ? spec.transforms : spec.transform ? [spec.transform] : []
+      if (sub && tfList.length) {
+        const tf = this._evalTransformProps(tfList, null, elapsedMs)
+        if (tf.shader) sub.shader = tf.shader
+        sub.uniforms = Object.assign(sub.uniforms || {}, tf.uniforms)
+        if (Object.keys(tf.props).length) sub.extraProps = Object.assign(sub.extraProps || {}, tf.props)
       }
       return sub
     }
     if (spec.kind === "atl") {
       const frames = []
-      let totalDur = 0
       let repeats = false
       for (const st of spec.ops || []) {
         if (st.op === "repeat") {
@@ -1038,20 +1288,25 @@ export class BSEngine {
         }
         if (st.op === "step") {
           const ch = st.children?.[0]
-          const dur = typeof st.dur === "number" ? st.dur * 1000 : 0
+          // Ren'Py ATL pause step serializes numeric duration either in st.dur or st.children[0]!
+          const dur =
+            typeof st.dur === "number" && st.dur > 0
+              ? st.dur * 1000
+              : typeof ch === "number" && ch > 0
+                ? ch * 1000
+                : 0
           if (typeof ch === "string") {
             frames.push({ child: ch, dur: dur || 180 })
-            totalDur += dur || 180
           } else if (dur > 0 && frames.length) {
             frames[frames.length - 1].dur = dur
-            totalDur = frames.reduce((a, f) => a + f.dur, 0)
           }
         }
       }
       if (!frames.length) return null
+      const totalDur = frames.reduce((a, f) => a + f.dur, 0)
       for (const f of frames) {
         const sub = this._resolveImage(f.child, elapsedMs, owner, depth + 1)
-        if (sub?.kind === "image" && sub.coord) this.stage?.preload(sub.coord)
+        if (sub?.kind === "image" && sub.coord) this.stage?.preload(sub.coord, 1)
       }
       let t = totalDur > 0 ? (repeats ? elapsedMs % totalDur : Math.min(elapsedMs, totalDur - 1)) : 0
       let pick = frames[0]
@@ -1096,7 +1351,7 @@ export class BSEngine {
             const elapsed = now - it.startMs
             const res = this._resolveImage(it.name, elapsed, ch)
             if (!res) continue
-            const tf = this._evalTransformProps(it.at, it.inlineAtl, elapsed)
+            const tf = this._evalTransformProps(it.at, it.inlineAtl, elapsed, it.inheritedProps)
             const mergedProps = Object.assign({}, res.extraProps || {}, tf.props)
             const mergedUniforms = Object.assign({}, res.uniforms || {}, tf.uniforms)
             drawList.push({
@@ -1135,6 +1390,7 @@ export class BSEngine {
           zorder: it.zorder,
           chunkId: it.chunkId,
           inlineAtl: it.inlineAtl || null,
+          inheritedProps: it.inheritedProps || null,
         })),
       ]),
       overlayText: this.overlayText,
@@ -1157,10 +1413,14 @@ export class BSEngine {
     }
     this.activeChunkId = snap.activeChunkId || this.chunkIdForPc(this.vm.s.pc)
     this.layers = new Map(this.layerOrder.map((l) => [l, []]))
+    this.tagLayer.clear()
     for (const [layer, list] of snap.layers || []) {
       this.layers.set(
         layer,
-        list.map((it) => this._makeLayerItem(it.tag, it.name, it.at, it.zorder, it.chunkId, it.inlineAtl)),
+        list.map((it) => {
+          this.tagLayer.set(it.tag, layer)
+          return this._makeLayerItem(it.tag, it.name, it.at, it.zorder, it.chunkId, it.inlineAtl, it.inheritedProps)
+        }),
       )
     }
     this.overlayText = snap.overlayText || null

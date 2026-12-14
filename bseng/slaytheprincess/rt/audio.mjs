@@ -6,7 +6,8 @@ export class AudioMixer {
     this.fetchAsset = fetchAsset // (coord) => Promise<Blob>
     this.channels = new Map() // ch -> { el, blobUrl, coord, queue, vol, playing, token }
     this.masterVol = 1.0
-    this.channelVol = { music: 0.55, ambience: 0.65, sound: 0.85, sound2: 0.85, voice: 0.95 }
+    this.channelVol = { music: 0.55, ambience: 0.65, sound: 0.85, sound2: 0.85, audio: 0.85, voice: 0.95 }
+    this.oneShots = new Set() // overlapping one-shot SFX for Ren'Py's `audio` channel
     this.preloaded = new Map() // key -> Promise<Blob>
     this.stats = { voicesPlayed: 0, tracksPlayed: 0 }
     this._seq = 0
@@ -98,8 +99,39 @@ export class AudioMixer {
     if (coord) this._playCoord("voice", coord, { loop: false })
   }
 
+  _playOneShot(ch, coord) {
+    if (!coord) return
+    this._getBlob(coord).then((blob) => {
+      if (!blob) return
+      const blobUrl = URL.createObjectURL(blob)
+      const el = new Audio(blobUrl)
+      el.loop = false
+      el.volume = this._vol(ch, 1)
+      const rec = { el, blobUrl, ch }
+      this.oneShots.add(rec)
+      const cleanup = () => {
+        if (!this.oneShots.has(rec)) return
+        this.oneShots.delete(rec)
+        try {
+          el.pause()
+          el.removeAttribute("src")
+        } catch {}
+        URL.revokeObjectURL(blobUrl)
+      }
+      el.onended = cleanup
+      el.onerror = cleanup
+      el.play().catch(cleanup)
+      this.stats.tracksPlayed++
+    })
+  }
+
   play(ch, coords, { fadein = 0, loop = null } = {}) {
     if (!coords || !coords.length) return
+    // Ren'Py's `audio` channel plays overlapping one-shot sound effects without interrupting previous SFX
+    if (ch === "audio") {
+      for (const c of coords) this._playOneShot(ch, c)
+      return
+    }
     const shouldLoop = loop !== null ? loop : ch === "music" || ch === "ambience"
     this._playCoord(ch, coords[0], { loop: shouldLoop, fadein, queue: coords.slice(1) })
   }
@@ -164,6 +196,11 @@ export class AudioMixer {
         } catch {}
       }
     }
+    for (const rec of this.oneShots) {
+      try {
+        rec.el.volume = this._vol(rec.ch, 1)
+      } catch {}
+    }
   }
 
   snapshot() {
@@ -192,5 +229,13 @@ export class AudioMixer {
 
   stopAll() {
     for (const ch of [...this.channels.keys()]) this.stop(ch, 0)
+    for (const rec of [...this.oneShots]) {
+      try {
+        rec.el.pause()
+        rec.el.removeAttribute("src")
+      } catch {}
+      URL.revokeObjectURL(rec.blobUrl)
+    }
+    this.oneShots.clear()
   }
 }

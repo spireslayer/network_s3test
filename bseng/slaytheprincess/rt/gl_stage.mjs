@@ -35,9 +35,18 @@ uniform vec4 u_color;
 uniform float u_alpha;
 uniform float u_blur;
 uniform vec2 u_texel;
+uniform int u_sidemask;
 void main() {
   if (u_solid == 1) {
     outColor = vec4(u_color.rgb * (u_color.a * u_alpha), u_color.a * u_alpha);
+    return;
+  }
+  if (u_sidemask == 1) {
+    vec2 uvRgb = vec2(v_tex_coord.x * 0.5, v_tex_coord.y);
+    vec2 uvMask = vec2(0.5 + v_tex_coord.x * 0.5, v_tex_coord.y);
+    vec4 c = texture(tex0, uvRgb);
+    float m = texture(tex0, uvMask).r;
+    outColor = vec4(c.rgb * m, m) * u_alpha;
     return;
   }
   if (u_blur > 0.25) {
@@ -194,6 +203,7 @@ export class GLStage {
       alpha: gl.getUniformLocation(this.baseProg, "u_alpha"),
       blur: gl.getUniformLocation(this.baseProg, "u_blur"),
       texel: gl.getUniformLocation(this.baseProg, "u_texel"),
+      sidemask: gl.getUniformLocation(this.baseProg, "u_sidemask"),
     }
 
     this.idProg = linkProgram(gl, VS, FS_IMAGEDISSOLVE)
@@ -312,6 +322,16 @@ export class GLStage {
     this._ensureTex(coord, priority)
   }
 
+  preloadMovie(coord, loop = true) {
+    if (!coord) return
+    this._ensureMovie(coord, loop, null, true)
+  }
+
+  finishTransition() {
+    this.transition = null
+    this.pendingTransition = null
+  }
+
   isReady(coord) {
     if (!coord) return true
     const rec = this.texCache.get(this._coordKey(coord))
@@ -394,11 +414,17 @@ export class GLStage {
     return rec
   }
 
-  _ensureMovie(coord, loop = true) {
-    const key = this._coordKey(coord)
+  _ensureMovie(coord, loop = true, directUrl = null, preloadOnly = false) {
+    const key = directUrl ? "url:" + directUrl : this._coordKey(coord)
     let rec = this.movies.get(key)
     if (rec) {
       rec.used = performance.now()
+      if (!preloadOnly && rec.video.paused && rec.video.src) {
+        if (!loop && rec.video.ended) {
+          rec.video.currentTime = 0
+        }
+        rec.video.play().catch(() => {})
+      }
       return rec
     }
     const video = document.createElement("video")
@@ -414,17 +440,27 @@ export class GLStage {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    rec = { video, blobUrl: null, tex, w: 1920, h: 1080, bytes: 0, used: performance.now(), lastT: -1 }
+    rec = { video, blobUrl: null, directUrl, tex, w: 1920, h: 1080, bytes: 0, used: performance.now(), lastT: -1, failed: false }
     this.movies.set(key, rec)
     this.stats.moviesLoaded++
-    Promise.resolve(this.fetchAsset(coord))
-      .then((blob) => {
-        if (this.movies.get(key) !== rec) return
-        rec.blobUrl = URL.createObjectURL(blob)
-        video.src = rec.blobUrl
-        video.play().catch(() => {})
-      })
-      .catch(() => {})
+    if (directUrl) {
+      video.onerror = () => {
+        rec.failed = true
+      }
+      video.src = directUrl
+      if (!preloadOnly) video.play().catch(() => {})
+    } else {
+      Promise.resolve(this.fetchAsset(coord))
+        .then((blob) => {
+          if (this.movies.get(key) !== rec) return
+          rec.blobUrl = URL.createObjectURL(blob)
+          video.src = rec.blobUrl
+          if (!preloadOnly) video.play().catch(() => {})
+        })
+        .catch(() => {
+          rec.failed = true
+        })
+    }
     return rec
   }
 
@@ -441,12 +477,16 @@ export class GLStage {
     if (!tr || tr.kind === "none") return
     if (tr.kind === "dissolve" || tr.kind === "fade" || tr.kind === "hpunch" || tr.kind === "vpunch" || tr.kind === "imagedissolve") {
       if (maskCoord) this._ensureTex(maskCoord, 0)
+      const outSec = tr.out ?? 0.5
+      const holdSec = tr.hold ?? 0
+      const inSec = tr.in ?? 0.5
+      const totalSec = tr.kind === "fade" ? outSec + holdSec + inSec : (tr.dur ?? 0.5)
       this.pendingTransition = {
         kind: tr.kind,
-        dur: Math.max(0.08, tr.dur || (tr.out || 0.4) + (tr.hold || 0) + (tr.in || 0.4)) * 1000,
-        outMs: (tr.out ?? 0.5) * 1000,
-        holdMs: (tr.hold ?? 0) * 1000,
-        inMs: (tr.in ?? 0.5) * 1000,
+        dur: Math.max(0.05, totalSec) * 1000,
+        outMs: outSec * 1000,
+        holdMs: holdSec * 1000,
+        inMs: inSec * 1000,
         color: parseHexColor(tr.color || "#000000"),
         maskCoord,
         reverse: !!tr.reverse,
@@ -484,7 +524,7 @@ export class GLStage {
     }
   }
 
-  _drawQuadBase(tex, rect, { solid = false, color = [0, 0, 0, 1], alpha = 1, rot = 0, flipX = 1, flipY = 1, blur = 0, texW = 1920, texH = 1080 } = {}) {
+  _drawQuadBase(tex, rect, { solid = false, color = [0, 0, 0, 1], alpha = 1, rot = 0, flipX = 1, flipY = 1, blur = 0, texW = 1920, texH = 1080, sideMask = false } = {}) {
     const gl = this.gl
     const u = this.baseU
     gl.useProgram(this.baseProg)
@@ -497,6 +537,7 @@ export class GLStage {
     gl.uniform1f(u.alpha, alpha)
     gl.uniform1f(u.blur, blur)
     gl.uniform2f(u.texel, 1 / Math.max(1, texW), 1 / Math.max(1, texH))
+    gl.uniform1i(u.sidemask, sideMask ? 1 : 0)
     if (!solid && tex) {
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, tex)
@@ -543,17 +584,24 @@ export class GLStage {
 
     // 1. Atomic scene-readiness barrier: kick off ALL textures in drawList at Priority 0,
     // and check if every image in this scene is uploaded to GPU before committing!
+    // Streaming/optional movies never block static backdrops underneath, and cutscene movies cap wait to 650ms.
     let allReady = true
+    let onlyWaitingOnMovie = true
     const keyParts = []
     for (const item of drawList) {
       if (item.kind === "image" && item.coord) {
         const rec = this._ensureTex(item.coord, 0)
         keyParts.push(this._coordKey(item.coord))
-        if (!rec.tex && !rec.failed) allReady = false
-      } else if (item.kind === "movie" && item.coord) {
-        const rec = this._ensureMovie(item.coord, item.loop !== false)
-        keyParts.push("m:" + this._coordKey(item.coord))
-        if (rec.video.readyState < 2) allReady = false
+        if (!rec.tex && !rec.failed) {
+          allReady = false
+          onlyWaitingOnMovie = false
+        }
+      } else if (item.kind === "movie" && (item.coord || item.url)) {
+        const rec = this._ensureMovie(item.coord, item.loop !== false, item.url || null, false)
+        if (!item.optional) {
+          keyParts.push("m:" + (item.url || this._coordKey(item.coord)))
+          if (rec.video.readyState < 2 && !rec.failed) allReady = false
+        }
       } else if (item.kind === "solid") {
         keyParts.push("s:" + (item.color || "#000"))
       }
@@ -567,8 +615,9 @@ export class GLStage {
         this.stats.atomicWaits++
       }
       const waited = nowMs - this._waitStartMs
+      const maxHoldMs = onlyWaitingOnMovie ? 650 : 3500
       // Hold previous complete scene cleanly instead of flashing black or drawing partial layers!
-      if (this.hasCommittedFrame && waited < 3500) {
+      if (this.hasCommittedFrame && waited < maxHoldMs) {
         this._presentToScreen(nowMs)
         return
       }
@@ -621,12 +670,14 @@ export class GLStage {
       let baseH = 1080
       let rawW = 1920
       let rawH = 1080
+      let sideMask = false
       if (item.kind === "movie") {
-        const rec = this._ensureMovie(item.coord, item.loop !== false)
+        const rec = this._ensureMovie(item.coord, item.loop !== false, item.url || null, false)
         if (rec.video.readyState >= 2) {
+          sideMask = !!item.sideMask
           if (rec.video.currentTime !== rec.lastT) {
             gl.bindTexture(gl.TEXTURE_2D, rec.tex)
-            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !sideMask)
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, rec.video)
             gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
             rec.lastT = rec.video.currentTime
@@ -638,8 +689,30 @@ export class GLStage {
             }
           }
           tex = rec.tex
-          baseW = rawW = rec.w
-          baseH = rawH = rec.h
+          rawW = sideMask ? Math.round(rec.w / 2) : rec.w
+          rawH = rec.h
+          if (Array.isArray(item.size) && item.size.length === 2) {
+            baseW = item.size[0]
+            baseH = item.size[1]
+          } else if (item.fillScreen || (!sideMask && rawW < this.W && Math.abs(rawW / Math.max(1, rawH) - this.W / this.H) < 0.08)) {
+            baseW = this.W
+            baseH = this.H
+          } else if (sideMask && rawW < this.W && Math.abs(rawW / Math.max(1, rawH) - this.W / this.H) < 0.12) {
+            baseW = this.W
+            baseH = this.H
+          } else {
+            baseW = rawW
+            baseH = rawH
+          }
+        } else if (item.startCoord) {
+          const srec = this._ensureTex(item.startCoord, 0)
+          if (srec.tex) {
+            tex = srec.tex
+            rawW = srec.w
+            rawH = srec.h
+            baseW = srec.w * srec.scale
+            baseH = srec.h * srec.scale
+          }
         }
       } else if (item.kind === "image") {
         const rec = this._ensureTex(item.coord, 0)
@@ -665,7 +738,7 @@ export class GLStage {
       const y = ypos - yanchor + (p.yoffset || 0) + pyOff
 
       const shaderName = item.shader || (typeof p.shader === "string" ? p.shader : null)
-      if (shaderName && this.customShaders.has(shaderName) && blur <= 0.25) {
+      if (!sideMask && shaderName && this.customShaders.has(shaderName) && blur <= 0.25) {
         this._drawQuadShader(shaderName, tex, [x, y, dw, dh], {
           alpha,
           rot,
@@ -683,6 +756,7 @@ export class GLStage {
           blur,
           texW: rawW,
           texH: rawH,
+          sideMask,
         })
       }
     }

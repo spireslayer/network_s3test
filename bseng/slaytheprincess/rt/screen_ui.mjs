@@ -66,23 +66,26 @@ function formatSlotTime(ts) {
 }
 
 export class ScreenUI {
-  constructor({ root, engine, ui, fetchAsset, localBootUrl = "./boot/", cursorTarget = null, onActionHook }) {
+  constructor({ root, engine, ui, fetchAsset, localBootUrl = "./boot/", mainMenuVideoUrl = null, cursorTarget = null, onActionHook }) {
     this.root = root // 1920x1080 virtual DOM container
     this.engine = engine
     this.ui = ui
     this.fetchAsset = fetchAsset
     this.localBootUrl = localBootUrl
+    this.mainMenuVideoUrl = mainMenuVideoUrl
     this.cursorTarget = cursorTarget || root.parentElement || document.body
     this.onActionHook = onActionHook || (() => {})
 
     this.fontFamilies = new Map() // lowPath -> CSS family name
     this.fontLoading = new Set()
+    this.loadedFonts = new Set()
     this.imgUrls = new Map() // lowPath -> blob URL (or null while loading)
     this.imgPromises = new Map()
     this.imgDims = new Map() // lowPath -> [w, h]
     this.cursorUrls = new Map() // cursorName -> CSS cursor string
     this._activeCursorKey = null
     this._uiWarmed = false
+    this._activeTimers = new Map() // timerKey -> { id, screenName }
 
     this.menuStack = [] // e.g. ["main_menu"] or ["preferences"] or ["save"]
     this.screenVars = new Map() // screenName -> { varName: val } for SetScreenVariable
@@ -129,6 +132,8 @@ export class ScreenUI {
     window.removeEventListener("keydown", this._onKeyDown)
     this.stopAuto()
     this.stopSkip()
+    for (const rec of this._activeTimers.values()) clearTimeout(rec.id)
+    this._activeTimers.clear()
     for (const url of this.imgUrls.values()) {
       if (url) URL.revokeObjectURL(url)
     }
@@ -203,7 +208,7 @@ export class ScreenUI {
         this.fontLoading.add(low)
         const url = new URL("DejaVuSans.woff2", this.localBootUrl).href
         const ff = new FontFace(fam, `url("${url}") format("woff2")`, { weight: "400", style: "normal" })
-        ff.load().then((loaded) => { document.fonts.add(loaded); this.render() }).catch(() => {})
+        ff.load().then((loaded) => { document.fonts.add(loaded); this.loadedFonts.add(low); this.render() }).catch(() => { this.loadedFonts.add(low) })
       }
       return fallback
     }
@@ -226,10 +231,13 @@ export class ScreenUI {
           const ff = new FontFace(fam, buf, desc)
           return ff.load().then((loaded) => {
             document.fonts.add(loaded)
+            this.loadedFonts.add(low)
             this.render()
           })
         })
-        .catch(() => {})
+        .catch(() => {
+          this.loadedFonts.add(low)
+        })
     }
     return fallback
   }
@@ -241,6 +249,14 @@ export class ScreenUI {
     if (gui.name_text_font) this._fontFamilyFor(gui.name_text_font)
     this._fontFamilyFor("DejaVuSans.ttf")
     this._fontFamilyFor("gui/fonts/AmaticSC-Bold.ttf")
+    // Background-preload spooky/character display fonts during menu idle so red/big lines NEVER FOUC!
+    setTimeout(() => {
+      if (this.engine.lang === "ru") {
+        this._fontFamilyFor("gui/fonts/eastseadokdocyrillic.otf")
+      } else {
+        this._fontFamilyFor("gui/fonts/EastSeaDokdo-Regular.ttf")
+      }
+    }, 650)
   }
 
   warmUiAssets() {
@@ -251,6 +267,14 @@ export class ScreenUI {
       "gui/overlay/game_menu.png",
       "gui/button/slot_idle_background.png",
       "gui/button/slot_hover_background.png",
+      "gui/button/radio_foreground.png",
+      "gui/button/radio_selected_foreground.png",
+      "gui/button/check_foreground.png",
+      "gui/button/check_selected_foreground.png",
+      "gui/slider/horizontal_idle_bar.png",
+      "gui/slider/horizontal_hover_bar.png",
+      "gui/slider/horizontal_idle_thumb.png",
+      "gui/slider/horizontal_hover_thumb.png",
       "gui/scrollbar/vertical_idle_bar.png",
       "gui/scrollbar/vertical_idle_thumb.png",
       "gui/Quick Menu/auto_eng_idle.png",
@@ -363,11 +387,20 @@ export class ScreenUI {
       }
       return null
     }
-    const cand = tpl.includes("%s") ? tpl.replace(/%s/g, state) : tpl.replace(/\[prefix_\]/g, state ? state + "_" : "")
-    if (this.engine.findUiAsset(cand)) return cand
-    if (state !== "idle") {
-      const fb = tpl.includes("%s") ? tpl.replace(/%s/g, "idle") : tpl.replace(/\[prefix_\]/g, "idle_")
-      if (this.engine.findUiAsset(fb)) return fb
+    // Exact Ren'Py [prefix_] search order: e.g. selected_hover -> selected_idle -> selected -> hover -> idle -> ""
+    const chain =
+      state === "selected_hover"
+        ? ["selected_hover", "selected_idle", "selected", "hover", "idle", ""]
+        : state === "selected_idle"
+          ? ["selected_idle", "selected", "idle", ""]
+          : state === "hover"
+            ? ["hover", "idle", ""]
+            : ["idle", ""]
+    for (const st of chain) {
+      const cand = tpl.includes("%s")
+        ? tpl.replace(/%s/g, st || "idle")
+        : tpl.replace(/\[prefix_\]/g, st ? st + "_" : "")
+      if (this.engine.findUiAsset(cand)) return cand
     }
     return null
   }
@@ -443,6 +476,19 @@ export class ScreenUI {
           props: { xalign: 0.5, yalign: 0.5 },
           shader: flickerOn ? distTf.shader || "distortion_perlin" : null,
           uniforms: distTf,
+          parallax: 0,
+        })
+      }
+      if (flickerOn && this.mainMenuVideoUrl) {
+        items.push({
+          kind: "movie",
+          url: this.mainMenuVideoUrl,
+          loop: true,
+          fillScreen: true,
+          optional: true,
+          props: { xalign: 0.5, yalign: 0.5 },
+          shader: null,
+          uniforms: {},
           parallax: 0,
         })
       }
@@ -862,6 +908,7 @@ export class ScreenUI {
           const nm = args[0] || kw.screen
           const idx = this.menuStack.indexOf(nm)
           if (idx >= 0) this.menuStack.splice(idx, 1)
+          if (this.engine.activeScreens.has(nm)) this.engine.activeScreens.delete(nm)
           this._syncBackdrop()
           this.render()
         }
@@ -1184,6 +1231,15 @@ export class ScreenUI {
   _applyTextStyle(el, st) {
     const fontPath = st.font || this._activeGui().text_font
     el.style.fontFamily = this._fontFamilyFor(fontPath)
+    // Prevent FOUC when a custom character font (e.g. EastSeaDokdo) is still decoding:
+    // keep invisible briefly until FontFace resolves (250ms max safety reveal).
+    const lowFont = fontPath ? String(fontPath).toLowerCase() : ""
+    if (lowFont && this.fontLoading.has(lowFont) && !this.loadedFonts.has(lowFont)) {
+      el.style.opacity = "0"
+      setTimeout(() => {
+        if (el.isConnected) el.style.opacity = ""
+      }, 260)
+    }
     const scale = this._fontScaleFor(fontPath)
     const size = Math.round((Number(st.size) || 36) * scale)
     el.style.fontSize = size + "px"
@@ -1191,7 +1247,10 @@ export class ScreenUI {
     el.style.fontVariationSettings = st.bold ? '"wght" 700, "wdth" 100' : '"wght" 400, "wdth" 100'
     el.style.fontSynthesis = "style"
     el.style.lineHeight = "1.26"
-    const col = st.color
+    let col = st.color
+    if (typeof col === "string" && col.trim() && !col.startsWith("#") && /^[0-9a-fA-F]{3,8}$/.test(col.trim())) {
+      col = "#" + col.trim()
+    }
     if (col && !isTransparentHex(col)) el.style.color = col
     else if (isTransparentHex(col)) el.style.color = "transparent"
     if (st.text_align != null) {
@@ -1347,8 +1406,29 @@ export class ScreenUI {
     const stylePrefix = kw.style_prefix ?? ctx.stylePrefix
     const baseStyleName = kw.style || node.s || kind
 
-    if (kind === "key" || kind === "on" || kind === "timer") {
-      // Keys/events handled declaratively by engine/ScreenUI
+    if (kind === "key" || kind === "on") {
+      return
+    }
+
+    if (kind === "timer") {
+      const delaySec = Number(pos[0] ?? kw.delay ?? 0)
+      if (delaySec > 0 && kw.action) {
+        const tKey = `${ctx.screenName}:${delaySec}:${JSON.stringify(kw.action)}`
+        ctx.seenTimers?.add(tKey)
+        if (!this._activeTimers.has(tKey)) {
+          const action = kw.action
+          const repeat = !!kw.repeat
+          const schedule = () => {
+            const id = setTimeout(() => {
+              if (!repeat) this._activeTimers.delete(tKey)
+              this._runAction(action)
+              if (repeat && this._activeTimers.has(tKey)) schedule()
+            }, Math.max(16, Math.round(delaySec * 1000)))
+            this._activeTimers.set(tKey, { id, screenName: ctx.screenName })
+          }
+          schedule()
+        }
+      }
       return
     }
 
@@ -1421,7 +1501,8 @@ export class ScreenUI {
       } else if (kind === "hbox") {
         el.style.display = "flex"
         el.style.flexDirection = "row"
-        el.style.gap = (st.spacing != null ? st.spacing : ctx.screenName === "preferences" ? 36 : 0) + "px"
+        if (st.spacing != null) el.style.gap = st.spacing + "px"
+        if (kw.box_wrap) el.style.flexWrap = "wrap"
         if (ctx.layout === "frame") { el.style.width = "100%"; el.style.height = "100%" }
       } else if (kind === "grid") {
         el.style.display = "grid"
@@ -1616,6 +1697,7 @@ export class ScreenUI {
       const el = document.createElement("div")
       el.style.boxSizing = "border-box"
       el.style.wordBreak = "break-word"
+      if (kw.id) el.dataset.renpyId = kw.id
       let styleName = "text"
       if (kw.style) styleName = kw.style
       else if (ctx.screenName === "say" && kw.id === "who") styleName = "say_label"
@@ -1681,7 +1763,7 @@ export class ScreenUI {
 
       const selected = this._isActionSelected(kw.action)
       const idleColor = selected
-        ? txtSt.selected_color || txtSt.selected_idle_color || txtSt.hover_color || "#ffffff"
+        ? txtSt.selected_idle_color || txtSt.selected_color || txtSt.idle_color || txtSt.color || "#ffffff"
         : txtSt.idle_color || txtSt.color || "#ffffff"
       const hoverColor = selected
         ? txtSt.selected_hover_color || txtSt.hover_color || "#a84232"
@@ -1689,34 +1771,49 @@ export class ScreenUI {
       btn.style.color = idleColor
 
       const labelStr = kw.substitute === false ? String(raw ?? "") : this._interpolate(raw, scope)
-      // Visual check/radio marker for preferences
-      if (stylePrefix === "radio" || stylePrefix === "check") {
-        btn.style.paddingLeft = "28px"
+      const fgSpec = btnSt.foreground
+      const fgTpl = typeof fgSpec === "string" ? fgSpec : fgSpec?.__frame__ || null
+      if (fgTpl) {
         btn.style.position = "relative"
-        const dot = document.createElement("span")
-        dot.textContent = selected ? (stylePrefix === "radio" ? "●" : "✓") : (stylePrefix === "radio" ? "○" : "☐")
-        dot.style.position = "absolute"
-        dot.style.left = "0"
-        dot.style.color = selected ? hoverColor : idleColor
-        btn.appendChild(dot)
+        const fgIdlePath = this._resolveAutoImage(fgTpl, selected ? "selected_idle" : "idle")
+        const fgHoverPath = this._resolveAutoImage(fgTpl, selected ? "selected_hover" : "hover")
+        const fgImg = document.createElement("img")
+        fgImg.draggable = false
+        fgImg.style.position = "absolute"
+        fgImg.style.left = "0"
+        fgImg.style.top = "50%"
+        fgImg.style.transform = "translateY(-50%)"
+        fgImg.style.pointerEvents = "none"
+        const u0 = fgIdlePath ? this._getImgUrl(fgIdlePath) : null
+        if (u0) fgImg.src = u0
+        else fgImg.style.visibility = "hidden"
+        btn.appendChild(fgImg)
         const sp = document.createElement("span")
-        renderRichText(sp, labelStr, { resolveFont: (f) => this._fontFamilyFor(f) })
+        renderRichText(sp, labelStr, { resolveFont: (f) => this._fontFamilyFor(f), resolveStyle: (sn) => this._resolveStyle(sn) })
         btn.appendChild(sp)
+        btn.addEventListener("pointerenter", () => {
+          btn.style.color = hoverColor
+          const uh = fgHoverPath ? this._getImgUrl(fgHoverPath) : null
+          if (uh) { fgImg.src = uh; fgImg.style.visibility = "" }
+        })
+        btn.addEventListener("pointerleave", () => {
+          btn.style.color = idleColor
+          const ui = fgIdlePath ? this._getImgUrl(fgIdlePath) : null
+          if (ui) { fgImg.src = ui; fgImg.style.visibility = "" }
+        })
       } else {
-        renderRichText(btn, labelStr, { resolveFont: (f) => this._fontFamilyFor(f) })
+        renderRichText(btn, labelStr, { resolveFont: (f) => this._fontFamilyFor(f), resolveStyle: (sn) => this._resolveStyle(sn) })
+        btn.addEventListener("pointerenter", () => {
+          btn.style.color = hoverColor
+        })
+        btn.addEventListener("pointerleave", () => {
+          btn.style.color = idleColor
+        })
       }
-
-      btn.addEventListener("pointerenter", () => {
-        btn.style.color = hoverColor
-      })
-      btn.addEventListener("pointerleave", () => {
-        btn.style.color = idleColor
-      })
       btn.addEventListener("click", (e) => {
         e.stopPropagation()
         this._runAction(kw.action)
       })
-      // Also render rich text inside textbutton with resolveStyle so `{=amatic}` works on buttons too
       parentEl.appendChild(btn)
       return
     }
@@ -1788,28 +1885,109 @@ export class ScreenUI {
 
     if (kind === "bar") {
       const valAct = kw.value
-      const input = document.createElement("input")
-      input.type = "range"
-      input.min = "0"
-      input.max = "100"
-      input.style.pointerEvents = "auto"
-      input.style.width = "320px"
-      input.style.accentColor = "#a84232"
-      input.style.cursor = "pointer"
       const prefKey = valAct?.__action__ === "Preference" ? valAct.args?.[0] : null
-      if (prefKey === "music volume") input.value = String(Math.round(this.volumes.music * 100))
-      else if (prefKey === "sound volume") input.value = String(Math.round(this.volumes.sound * 100))
-      else if (prefKey === "voice volume") input.value = String(Math.round(this.volumes.voice * 100))
-      else if (prefKey === "auto-forward time") input.value = String(Math.round((this.autoForwardTime / 30) * 100))
-      else input.value = "75"
-      input.addEventListener("input", () => {
-        const f = Number(input.value) / 100
-        if (prefKey === "music volume") { this.volumes.music = f; this._applyVolumes() }
-        else if (prefKey === "sound volume") { this.volumes.sound = f; this._applyVolumes() }
-        else if (prefKey === "voice volume") { this.volumes.voice = f; this._applyVolumes() }
-        else if (prefKey === "auto-forward time") { this.autoForwardTime = Math.max(2, Math.round(f * 30)) }
+      // Exact Ren'Py Bar/Slider style resolution (`slider` -> `slider_slider` when style_prefix="slider")
+      const barBase = kw.style || (prefKey ? "slider" : "bar")
+      const barSt = this._resolveStyle(barBase, kw.style ? null : stylePrefix, kw)
+      const barW = Number(barSt.xsize) || 525
+      const barH = Number(barSt.ysize) || 38
+
+      let frac = 0.75
+      if (prefKey === "music volume") frac = this.volumes.music
+      else if (prefKey === "sound volume") frac = this.volumes.sound
+      else if (prefKey === "voice volume") frac = this.volumes.voice
+      else if (prefKey === "auto-forward time") frac = Math.max(0, Math.min(1, this.autoForwardTime / 30))
+
+      const track = document.createElement("div")
+      track.role = "slider"
+      track.tabIndex = 0
+      track.dataset.renpyBar = prefKey || "bar"
+      track.style.position = "relative"
+      track.style.width = barW + "px"
+      track.style.height = barH + "px"
+      track.style.pointerEvents = "auto"
+      track.style.cursor = "pointer"
+      track.style.boxSizing = "border-box"
+      this._applyPlacement(track, barSt, ctx.layout)
+
+      const baseBarSpec = barSt.base_bar || barSt.left_bar
+      const baseBarTpl = typeof baseBarSpec === "string" ? baseBarSpec : baseBarSpec?.__frame__ || null
+      const thumbSpec = barSt.thumb
+      const thumbTpl = typeof thumbSpec === "string" ? thumbSpec : thumbSpec?.__frame__ || null
+
+      const applyBarState = (state) => {
+        const bp = baseBarTpl ? this._resolveAutoImage(baseBarTpl, state) : null
+        const bu = bp ? this._getImgUrl(bp) : null
+        if (bu) {
+          track.style.backgroundImage = `url("${bu}")`
+          track.style.backgroundSize = "100% 100%"
+          track.style.backgroundRepeat = "no-repeat"
+        } else {
+          track.style.backgroundColor = "#6f6f6f"
+        }
+        const tp = thumbTpl ? this._resolveAutoImage(thumbTpl, state) : null
+        const tu = tp ? this._getImgUrl(tp) : null
+        if (tu) {
+          thumb.style.backgroundImage = `url("${tu}")`
+          thumb.style.backgroundSize = "100% 100%"
+          thumb.style.backgroundRepeat = "no-repeat"
+          const dims = this.imgDims.get(tp.toLowerCase())
+          if (dims) {
+            thumbW = dims[0]
+            thumb.style.width = dims[0] + "px"
+            thumb.style.height = dims[1] + "px"
+          }
+        } else {
+          thumb.style.backgroundColor = "#0a0a0a"
+        }
+      }
+
+      let thumbW = 14
+      const thumb = document.createElement("div")
+      thumb.style.position = "absolute"
+      thumb.style.top = "50%"
+      thumb.style.transform = "translateY(-50%)"
+      thumb.style.width = thumbW + "px"
+      thumb.style.height = barH + "px"
+      thumb.style.pointerEvents = "none"
+      track.appendChild(thumb)
+
+      const positionThumb = (f) => {
+        frac = Math.max(0, Math.min(1, f))
+        const maxLeft = Math.max(0, barW - thumbW)
+        thumb.style.left = Math.round(frac * maxLeft) + "px"
+        track.setAttribute("aria-valuenow", String(Math.round(frac * 100)))
+      }
+      const commitFrac = (f) => {
+        positionThumb(f)
+        if (prefKey === "music volume") { this.volumes.music = frac; this._applyVolumes() }
+        else if (prefKey === "sound volume") { this.volumes.sound = frac; this._applyVolumes() }
+        else if (prefKey === "voice volume") { this.volumes.voice = frac; this._applyVolumes() }
+        else if (prefKey === "auto-forward time") { this.autoForwardTime = Math.max(2, Math.round(frac * 30)) }
+      }
+
+      applyBarState("idle")
+      positionThumb(frac)
+
+      track.addEventListener("pointerenter", () => applyBarState("hover"))
+      track.addEventListener("pointerleave", () => applyBarState("idle"))
+      track.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault()
+        ev.stopPropagation()
+        const updateFromEvent = (e) => {
+          const r = track.getBoundingClientRect()
+          if (r.width > 0) commitFrac((e.clientX - r.left) / r.width)
+        }
+        updateFromEvent(ev)
+        const onMove = (me) => updateFromEvent(me)
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove)
+          window.removeEventListener("pointerup", onUp)
+        }
+        window.addEventListener("pointermove", onMove)
+        window.addEventListener("pointerup", onUp)
       })
-      parentEl.appendChild(input)
+      parentEl.appendChild(track)
       return
     }
 
@@ -1837,11 +2015,15 @@ export class ScreenUI {
     layer.style.height = V_H + "px"
     layer.style.pointerEvents = sc.modal?.[1] ? "auto" : "none"
     const scope = Object.assign({}, extraScope, this.screenVars.get(screenName) || {})
-    for (const [pname, defExpr] of sc.params || []) {
-      if (!(pname in scope)) scope[pname] = defExpr ? this._eval(defExpr, scope) : null
-    }
+    const posArgs = Array.isArray(extraScope?._args) ? extraScope._args : []
+    ;(sc.params || []).forEach(([pname, defExpr], idx) => {
+      if (!(pname in scope)) {
+        if (idx < posArgs.length) scope[pname] = posArgs[idx]
+        else scope[pname] = defExpr ? this._eval(defExpr, scope) : null
+      }
+    })
     const stylePrefix = sc.kw?.style_prefix ? this._eval(sc.kw.style_prefix, scope) : (this.ui.styles?.[`${screenName}_label`] || this.ui.styles?.[`${screenName}_button`] ? screenName : null)
-    const ctx = Object.assign({ screenName, stylePrefix, layout: "screen" }, extraCtx)
+    const ctx = Object.assign({ screenName, stylePrefix, layout: "screen", seenTimers: this._renderSeenTimers }, extraCtx)
     this._renderNodes(sc.c, layer, scope, ctx)
     this.root.appendChild(layer)
   }
@@ -1849,6 +2031,7 @@ export class ScreenUI {
   // ---------- Main Render Pass ----------
 
   render() {
+    this._renderSeenTimers = new Set()
     this.root.textContent = ""
     const topMenu = this.menuStack[this.menuStack.length - 1] || null
 
@@ -1939,6 +2122,14 @@ export class ScreenUI {
       t.style.fontSize = "28px"
       t.style.pointerEvents = "none"
       this.root.appendChild(t)
+    }
+
+    // Cancel timers belonging to screens that are no longer mounted
+    for (const [tKey, rec] of [...this._activeTimers.entries()]) {
+      if (!this._renderSeenTimers.has(tKey)) {
+        clearTimeout(rec.id)
+        this._activeTimers.delete(tKey)
+      }
     }
 
     if (this.autoMode && !this.inGameMenu() && this.engine.current?.type === "say") {

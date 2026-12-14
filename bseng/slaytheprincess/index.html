@@ -145,13 +145,13 @@ import { AudioMixer } from "./rt/audio.mjs"
 import { BSEngine, stringifySnap, parseSnap } from "./rt/engine.mjs"
 import { ScreenUI } from "./rt/screen_ui.mjs"
 
-const BUILD = "bseng-stp-a3"
+const BUILD = "bseng-stp-a4"
 const t0 = performance.now()
 const marks = (window.bsMarks = {})
 const mark = (k) => { marks[k] = +(performance.now() - t0).toFixed(1) }
 const q = new URLSearchParams(location.search)
-const QR_KEY = "bseng-stp-qr-v3"
-const CACHE_NAME = "bseng-stp-a3"
+const QR_KEY = "bseng-stp-qr-v4"
+const CACHE_NAME = "bseng-stp-a4"
 
 const HF_ROOT = getHfBase()
 const BSENG_HF = new URL("bseng/slaytheprincess/", HF_ROOT).href
@@ -335,7 +335,7 @@ const eng = new BSEngine({
     if (st?.type === "pause" && typeof st.dur === "number") {
       pauseTimer = setTimeout(() => eng.step(), Math.round(st.dur * 1000))
     } else if (st?.type === "say" && st.nw) {
-      nwTimer = setTimeout(() => eng.step(), 350)
+      nwTimer = setTimeout(() => eng.step(), Math.round((st.waitSec || 0.35) * 1000))
     }
     if (st && !eng.inMainMenu) persistQuickResume()
     screenUI?.render()
@@ -355,6 +355,7 @@ screenUI = new ScreenUI({
   ui,
   fetchAsset,
   localBootUrl: LOCAL_BOOT,
+  mainMenuVideoUrl: new URL("main_menu_web.mp4", BSENG_HF).href,
   cursorTarget: wrapEl,
   onActionHook: (fn, args) => {
     audio.unlock()
@@ -378,7 +379,8 @@ fitUI()
 wrapEl.addEventListener("click", (e) => {
   audio.unlock()
   if (screenUI.inGameMenu() || eng.inMainMenu) return
-  if (e.target.closest("button, a, input, [role=button], .bs-vp-scroll")) return
+  if (eng.activeScreens.has("disableclick")) return
+  if (e.target.closest("button, a, input, [role=button], [role=slider], .bs-vp-scroll")) return
   if (eng.current?.type === "say" || eng.current?.type === "pause") {
     screenUI.stopAuto()
     screenUI.stopSkip()
