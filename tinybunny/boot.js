@@ -8,11 +8,13 @@ import {
   hfCompileWasmGz,
 } from "../lib/hf-transport.js";
 
-const BUILD = "tb-sota-r5";
-const CACHE_NAME = "tb-sota-r5-hf";
+const BUILD = "tb-sota-r6";
+const CACHE_NAME = "tb-sota-r6-edge";
+const params = new URLSearchParams(location.search);
+const USE_HF_BOOT = Boolean(params.get("hf")) || params.get("boot") === "hf";
 const HF_BASE = getHfBase("tinybunny/");
 const scope = new URL("./", location.href);
-const params = new URLSearchParams(location.search);
+const rootScope = new URL("../", location.href);
 
 // Evict stale r3 caches so browser doesn't hold outdated start.zip.gz
 caches.keys?.().then(keys => {
@@ -289,10 +291,11 @@ function renderDiag() {
 
 function toggleDiag() {
   diagPanel.hidden = !diagPanel.hidden;
+  window.__bsDiagOpen = !diagPanel.hidden;
   if (!diagPanel.hidden) renderDiag();
 }
 diagBtn?.addEventListener("click", toggleDiag);
-diagClose?.addEventListener("click", toggleDiag);
+diagClose?.addEventListener("click", () => { diagPanel.hidden = true; window.__bsDiagOpen = false; });
 diagCopy?.addEventListener("click", async () => {
   const text = JSON.stringify(buildSnapshot(), null, 2);
   diagJson.value = text;
@@ -333,12 +336,24 @@ function snapClass() {
 window.snapClass = snapClass;
 
 const hfUrl = name => new URL(name, HF_BASE).href;
+// Same-origin Fastly Edge CDN boot (0 HF 302 redirects, shared /engine/ cache across games!) with HF fallback
+const bootAssetUrl = name => {
+  if (USE_HF_BOOT) return hfUrl(name);
+  if (name === "renpy.wasm.gz" || name === "renpy.data.gz") {
+    return new URL("engine/" + name + "?v=r5", rootScope).href;
+  }
+  if (name === "start.zip.gz" || name === "index.json.gz") {
+    return new URL("boot/" + name + "?v=r6", scope).href;
+  }
+  return hfUrl(name);
+};
 let useSW = false;
 let directCatalog = null;
 
 async function getDirectCatalog() {
   if (!directCatalog) {
-    directCatalog = hfFetchGzJson(hfUrl("index.json.gz"), { cacheName: CACHE_NAME, priority: "high" });
+    directCatalog = hfFetchGzJson(bootAssetUrl("index.json.gz"), { cacheName: CACHE_NAME, priority: "high" })
+      .catch(() => hfFetchGzJson(hfUrl("index.json.gz"), { cacheName: CACHE_NAME, priority: "high" }));
   }
   return directCatalog;
 }
@@ -540,15 +555,25 @@ async function launchImmediately() {
   mark("boot_start");
   installDelivery();
 
-  // Start SW registration, WASM streaming compile (.gz -> DecompressionStream), and snapshot check IN PARALLEL!
+  // Launch ALL critical boot assets + SW registration AT t=0ms IN PARALLEL!
+  // Never block start.zip.gz / renpy.data.gz behind SW registration (saves 0.5-2.5s on cold visits!).
   setStatusText("Загрузка движка…");
   const swReadyP = controlPage();
-  const wasmPromise = hfCompileWasmGz(hfUrl("renpy.wasm.gz"), { cacheName: CACHE_NAME, priority: "high" });
-  wasmPromise.catch(() => {});
+  const wasmPromise = hfCompileWasmGz(bootAssetUrl("renpy.wasm.gz"), { cacheName: CACHE_NAME, priority: "high" })
+    .catch(() => hfCompileWasmGz(hfUrl("renpy.wasm.gz"), { cacheName: CACHE_NAME, priority: "high" }));
+  const dataP = hfFetchGzResponse(bootAssetUrl("renpy.data.gz"), "application/octet-stream", { cacheName: CACHE_NAME, priority: "high" })
+    .catch(() => hfFetchGzResponse(hfUrl("renpy.data.gz"), "application/octet-stream", { cacheName: CACHE_NAME, priority: "high" }));
+  const starterP = hfFetchGzResponse(bootAssetUrl("start.zip.gz"), "application/zip", { cacheName: CACHE_NAME, priority: "high" })
+    .catch(() => hfFetchGzResponse(hfUrl("start.zip.gz"), "application/zip", { cacheName: CACHE_NAME, priority: "high" }));
+  const catalogP = getDirectCatalog();
+  wasmPromise.catch(() => {}); dataP.catch(() => {}); starterP.catch(() => {}); catalogP.catch(() => {});
   const snapP = detectSnapshot();
 
-  const [, snap] = await Promise.all([swReadyP, snapP]);
-  if (!useSW) getDirectCatalog().catch(() => {});
+  // Only wait briefly (<=350ms) for SW controller; if not ready yet, direct Range fetch handles early assets seamlessly
+  const [, snap] = await Promise.all([
+    Promise.race([swReadyP, new Promise(r => setTimeout(r, 350))]),
+    snapP,
+  ]);
 
   let job;
   if (snap) {
@@ -640,10 +665,7 @@ async function launchImmediately() {
       setTimeout(() => dispatchStageResize(true), 250);
     };
   } else {
-    diagnostics.mode = "normal";
-    const starterP = hfFetchGzResponse(hfUrl("start.zip.gz"), "application/zip", { cacheName: CACHE_NAME, priority: "high" });
-    const dataP = hfFetchGzResponse(hfUrl("renpy.data.gz"), "application/octet-stream", { cacheName: CACHE_NAME, priority: "high" });
-    starterP.catch(() => {}); dataP.catch(() => {});
+    diagnostics.mode = USE_HF_BOOT ? "normal-hf" : "edge-same-origin";
     window.tinyStarter = starterP;
     const dataUrl = new URL("./renpy.data", scope).href;
     const nativeFetch = window.fetch;

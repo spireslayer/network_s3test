@@ -7,7 +7,7 @@ import {
   hfCompileWasmGz,
 } from "../../lib/hf-transport.js?v=stp4";
 
-const CACHE_NAME = "stp-sota-r5-hf";
+const CACHE_NAME = "stp-sota-r6-hf";
 const params = new URLSearchParams(location.search);
 const flavor = params.get("audio") === "flac" ? "flac" : "opus";
 const origin = parent.location.origin;

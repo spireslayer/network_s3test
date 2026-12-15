@@ -7,8 +7,8 @@ import {
   hfCompileWasmGz,
 } from "../lib/hf-transport.js";
 
-const BUILD = "milkout-sota-r4";
-const CACHE_NAME = "milkout-sota-r4-edge";
+const BUILD = "milkout-sota-r5";
+const CACHE_NAME = "milkout-sota-r5-edge";
 const params = new URLSearchParams(location.search);
 const USE_HF_BOOT = Boolean(params.get("hf")) || params.get("boot") === "hf";
 const HF_BASE = params.get("hf")
@@ -371,10 +371,11 @@ function renderDiag() {
 
 function toggleDiag() {
   diagPanel.hidden = !diagPanel.hidden;
+  window.__bsDiagOpen = !diagPanel.hidden;
   if (!diagPanel.hidden) renderDiag();
 }
 diagBtn?.addEventListener("click", toggleDiag);
-diagClose?.addEventListener("click", toggleDiag);
+diagClose?.addEventListener("click", () => { diagPanel.hidden = true; window.__bsDiagOpen = false; });
 diagCopy?.addEventListener("click", async () => {
   const text = JSON.stringify(buildSnapshot(), null, 2);
   diagJson.value = text;
@@ -407,13 +408,13 @@ const hfUrl = name => new URL(name, HF_BASE).href;
 const bootAssetUrl = name => {
   if (USE_HF_BOOT) return hfUrl(name);
   if (name === "renpy.wasm.gz" || name === "renpy.data.gz") {
-    return new URL("engine/" + name + "?v=r4", rootScope).href;
+    return new URL("engine/" + name + "?v=r5", rootScope).href;
   }
   if (name === "start.zip.gz" || name === "index.json.gz") {
-    return new URL("boot/" + name + "?v=r4", scope).href;
+    return new URL("boot/" + name + "?v=r5", scope).href;
   }
   if (name === "media/art.bin") {
-    return new URL("boot/art.bin?v=r4", scope).href;
+    return new URL("boot/art.bin?v=r5", scope).href;
   }
   return hfUrl(name);
 };
@@ -751,6 +752,9 @@ async function launchImmediately() {
     .catch(() => hfFetchGzResponse(hfUrl("start.zip.gz"), "application/zip", { cacheName: CACHE_NAME, priority: "high" }));
   const catalogP = getCatalog();
   wasmP.catch(() => {}); dataP.catch(() => {}); starterP.catch(() => {}); catalogP.catch(() => {});
+  // Start downloading art.bin (all 709 images, zero-MEMFS-copy pack) as soon as start.zip finishes,
+  // in parallel with Python init so scene transitions never wait on LTE!
+  starterP.then(() => startBackgroundArtUnpack()).catch(() => {});
 
   window.tinyStarter = starterP;
 
