@@ -1,4 +1,4 @@
-import "./startup.js?v=stp6";
+import "./startup.js?v=stp7";
 import { diagnostics } from "./telemetry.js?v=stp4";
 import { prepareIntro, playIntro, stopIntroArt, syncIntroBoil } from "./intro.js";
 
@@ -291,7 +291,7 @@ async function boot() {
     diag.event("fatal", { message, stage: "engine-timeout" });
     failedBoot(message);
   }, 45000);
-  const qs = new URLSearchParams({ audio: flavor, v: "stp6" });
+  const qs = new URLSearchParams({ audio: flavor, v: "stp7" });
   if (query.has("mobile-art")) qs.set("mobile-art", "1");
   if (nosnap) qs.set("nosnap", "1");
   if (query.has("hf")) qs.set("hf", query.get("hf"));

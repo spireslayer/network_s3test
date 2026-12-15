@@ -8,8 +8,8 @@ import {
   hfCompileWasmGz,
 } from "../lib/hf-transport.js";
 
-const BUILD = "tb-sota-r6";
-const CACHE_NAME = "tb-sota-r6-edge";
+const BUILD = "tb-sota-r7";
+const CACHE_NAME = "tb-sota-r7-edge";
 const params = new URLSearchParams(location.search);
 const USE_HF_BOOT = Boolean(params.get("hf")) || params.get("boot") === "hf";
 const HF_BASE = getHfBase("tinybunny/");
@@ -343,7 +343,7 @@ const bootAssetUrl = name => {
     return new URL("engine/" + name + "?v=r5", rootScope).href;
   }
   if (name === "start.zip.gz" || name === "index.json.gz") {
-    return new URL("boot/" + name + "?v=r6", scope).href;
+    return new URL("boot/" + name + "?v=r7", scope).href;
   }
   return hfUrl(name);
 };
@@ -693,7 +693,15 @@ async function launchImmediately() {
   };
 
   if (!snap) {
-    bootOverlay.hidden = true;
+    if (window.__bsQuickResumeHasPending?.()) {
+      setStatusText("Восстановление сессии…");
+      let revealed = false;
+      const reveal = () => { if (revealed) return; revealed = true; bootOverlay.hidden = true; };
+      window.__bsQuickResumeOnRestored?.(reveal);
+      setTimeout(reveal, 4000);
+    } else {
+      bootOverlay.hidden = true;
+    }
   }
   await loadScript(snap ? "./renpy-pre.snap.js?v=r4" : "./renpy-pre.js?v=r4");
   await loadScript(snap ? "./renpy.snap.js?v=r4" : "./renpy.js?v=r4");

@@ -7,8 +7,8 @@ import {
   hfCompileWasmGz,
 } from "../lib/hf-transport.js";
 
-const BUILD = "milkout-sota-r5";
-const CACHE_NAME = "milkout-sota-r5-edge";
+const BUILD = "milkout-sota-r6";
+const CACHE_NAME = "milkout-sota-r6-edge";
 const params = new URLSearchParams(location.search);
 const USE_HF_BOOT = Boolean(params.get("hf")) || params.get("boot") === "hf";
 const HF_BASE = params.get("hf")
@@ -411,7 +411,7 @@ const bootAssetUrl = name => {
     return new URL("engine/" + name + "?v=r5", rootScope).href;
   }
   if (name === "start.zip.gz" || name === "index.json.gz") {
-    return new URL("boot/" + name + "?v=r5", scope).href;
+    return new URL("boot/" + name + "?v=r6", scope).href;
   }
   if (name === "media/art.bin") {
     return new URL("boot/art.bin?v=r5", scope).href;
@@ -730,7 +730,7 @@ function installDelivery() {
   window.tinyLabel = name => {
     diagnostics.currentLabel = String(name);
     diagnostics.labels.push([name, Math.round(performance.now() - diagnostics.boot), window.HEAPU8?.byteLength || 0]);
-    if (bootOverlay && !bootOverlay.hidden) {
+    if (bootOverlay && !bootOverlay.hidden && !window.__bsQuickResumeHasPending?.() && !window.__bsQrRestoring) {
       bootOverlay.hidden = true;
       mark("ready");
     }
@@ -792,10 +792,24 @@ async function launchImmediately() {
   const origPresplashEnd = window.presplashEnd;
   window.presplashEnd = () => {
     origPresplashEnd?.();
-    if (bootOverlay) bootOverlay.hidden = true;
-    mark("ready");
+    if (window.__bsQuickResumeHasPending?.() || window.__bsQrRestoring) {
+      setStatusText("Восстановление сессии…");
+      let done = false;
+      const reveal = () => {
+        if (done) return;
+        done = true;
+        if (bootOverlay) bootOverlay.hidden = true;
+        mark("ready");
+        requestAnimationFrame(() => dispatchStageResize(true));
+      };
+      window.__bsQuickResumeOnRestored?.(reveal);
+      setTimeout(reveal, 3500);
+    } else {
+      if (bootOverlay) bootOverlay.hidden = true;
+      mark("ready");
+      requestAnimationFrame(() => dispatchStageResize(true));
+    }
     startBackgroundArtUnpack();
-    requestAnimationFrame(() => dispatchStageResize(true));
   };
 
   await loadScript("./renpy.js?v=r2");

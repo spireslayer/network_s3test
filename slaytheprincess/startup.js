@@ -1,7 +1,7 @@
 import { hfFetch, brotliDecompressStream } from "../lib/hf-transport.js?v=stp4";
 
 // Upgraded R5 cache (DirectGPU + Zero-MEMFS + QuickResume + AOT Prefetch). Evict stale R3 caches.
-const cacheName = "stp-sota-r6-hf";
+const cacheName = "stp-sota-r7-hf";
 caches.keys?.().then(keys => {
   for (const k of keys) {
     if (k.startsWith("stp-sota-") && k !== cacheName) caches.delete(k).catch(() => {});
@@ -33,12 +33,12 @@ async function cachedSnapshot() {
 async function readFile(name, priority = "high") {
   const wasm = name.endsWith(".wasm.br");
   const entry = log.files[name] = { start: now() };
-  const key = new URL(name + "?decoded=6.0", remote).href;
+  const key = new URL(name + "?decoded=7.0", remote).href;
   const cache = await cacheP;
   const decode = async r => {
     if (wasm) return WebAssembly.compileStreaming ? WebAssembly.compileStreaming(r) : WebAssembly.compile(await r.arrayBuffer());
     const bytes = new Uint8Array(await r.arrayBuffer());
-    const expected = { "renpy.data.br": 5989916, "runtime.br": 4481719, "game.br": 6322074, "east.br": 3177240 };
+    const expected = { "renpy.data.br": 5989916, "runtime.br": 4487879, "game.br": 6322074, "east.br": 3177240 };
     if (bytes.length !== expected[name]) throw Error("Unexpected size for " + name);
     return bytes;
   };
