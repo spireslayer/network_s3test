@@ -5,6 +5,7 @@ import { AudioMixer } from "./audio.mjs"
 import { BSEngine, stringifySnap, parseSnap } from "./engine.mjs"
 import { ScreenUI } from "./screen_ui.mjs"
 import { DiagnosticsHUD, HUD_CSS } from "./hud.mjs"
+import { wrapFetchAssetWithBsDecoder } from "./bs_image.mjs"
 
 function mimeFromPath(p) {
   const low = String(p || "").toLowerCase()
@@ -225,7 +226,8 @@ export async function bootGame(cfg) {
   wrapEl.style.maxWidth = `calc(100vh * ${vW} / ${vH})`
   wrapEl.style.maxHeight = `calc(100vw * ${vH} / ${vW})`
 
-  const fetchAsset = (coord) => fetchMediaCoord(boot.packs || [], coord)
+  const rawFetchAsset = (coord) => fetchMediaCoord(boot.packs || [], coord)
+  const fetchAsset = wrapFetchAssetWithBsDecoder(rawFetchAsset, boot)
   const mobileScaleMap = boot.mobilePackScale || {}
   const packScale = (coord) => {
     if (!Array.isArray(coord)) return 1
@@ -265,6 +267,7 @@ export async function bootGame(cfg) {
   const initLang = q.get("lang") || localStorage.getItem(LANG_KEY) || defaultLang
 
   const hasRu = boot.hasRu ?? Boolean(boot.ruCharNames && Object.keys(boot.ruCharNames).length)
+  const hasTl = Array.isArray(boot.languages) && boot.languages.length > 0
   const eng = new BSEngine({
     boot,
     ui,
@@ -277,6 +280,7 @@ export async function bootGame(cfg) {
         ? Promise.resolve(preChunk)
         : fetchGzJson(`chunks/${cid}.json.gz`, defaultChunk && cid === defaultChunk && LOCAL_BOOT ? LOCAL_BOOT + `${defaultChunk}.json.gz` : null),
     fetchRuChunk: hasRu ? (cid) => fetchGzJson(`chunks/ru/${cid}.json.gz`) : null,
+    fetchTlChunk: hasTl ? (rl, cid) => fetchGzJson(`chunks/tl_${rl}/${cid}.json.gz`) : null,
     onState: (st) => {
       clearTimers()
       if (!marks.firstFrame) mark("firstFrame")
@@ -305,7 +309,7 @@ export async function bootGame(cfg) {
       audio.unlock()
       if (fn === "Start") clearQuickResume()
       if (fn === "Language") {
-        const l = args[0] === "russian" ? "ru" : "en"
+        const l = args[0] == null ? defaultLang : String(args[0])
         try { localStorage.setItem(LANG_KEY, l) } catch {}
       }
     },
@@ -325,6 +329,7 @@ export async function bootGame(cfg) {
     if (eng.activeScreens.has("disableclick")) return
     if (e.target.closest("button, a, input, [role=button], [role=slider], .bs-vp-scroll")) return
     if (eng.current?.type === "say" || eng.current?.type === "pause") {
+      if (screenUI.finishTypewriter()) return
       screenUI.stopAuto()
       screenUI.stopSkip()
       eng.step()

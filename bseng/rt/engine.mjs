@@ -24,6 +24,7 @@ export function stripTags(s) {
 export function renderRichText(container, rawText, { resolveFont, resolveStyle } = {}) {
   container.textContent = ""
   const s = String(rawText || "")
+    .replace(/\{#[^}]*\}/g, "")
     .replace(/\[\[/g, "[")
     .replace(/\\n/g, "\n")
     .replace(/\\"/g, '"')
@@ -115,6 +116,7 @@ export class BSEngine {
     ui = null,
     fetchChunk,
     fetchRuChunk,
+    fetchTlChunk = null,
     stage,
     audio,
     lang = "en",
@@ -128,6 +130,7 @@ export class BSEngine {
     this.ui = ui
     this.fetchChunk = fetchChunk
     this.fetchRuChunk = fetchRuChunk
+    this.fetchTlChunk = fetchTlChunk
     this.stage = stage
     this.audio = audio
     this.lang = lang
@@ -151,6 +154,8 @@ export class BSEngine {
     this.chunkPromises = new Map()
     this.ruChunks = new Map()
     this.ruPromises = new Map()
+    this.tlChunks = new Map() // renpyLang -> Map<cid, data>
+    this.tlPromises = new Map() // `${renpyLang}:${cid}` -> Promise
     this.activeChunkId = null
 
     this.layers = new Map(this.layerOrder.map((l) => [l, []]))
@@ -160,6 +165,10 @@ export class BSEngine {
     this.overlayText = null
     this.current = null
     this.lastSay = null // for `extend` speaker appending and keeping `screen say` under `screen choice`
+    this.nvlList = []
+    this._activeSayChar = null
+    this._lastDrawList = []
+    this._switchCache = new WeakMap() // spec -> { ver, idx }
     this.history = []
     this.redoHistory = []
     this.backlog = []
@@ -183,7 +192,9 @@ export class BSEngine {
       entry: boot.entry || "start",
       host: this._buildHost(),
     })
-    this.vm.s.vars["_preferences.language"] = lang === "ru" ? "russian" : null
+    const initRenpyLang = this._toRenpyLang(lang)
+    this.vm.s.vars["_preferences.language"] = initRenpyLang
+    this.vm.s.vars["preferences.language"] = initRenpyLang
     if (this.vm.s.vars["persistent.quick_menu"] === undefined) this.vm.s.vars["persistent.quick_menu"] = true
     if (this.vm.s.vars["quick_menu"] === undefined) this.vm.s.vars["quick_menu"] = true
     if (this.vm.s.vars["persistent.parallax_on"] === undefined) this.vm.s.vars["persistent.parallax_on"] = true
@@ -191,9 +202,22 @@ export class BSEngine {
     if (this.vm.s.vars["persistent.ctc"] === undefined) this.vm.s.vars["persistent.ctc"] = true
     if (this.vm.s.vars["persistent.performance_mode"] === undefined) this.vm.s.vars["persistent.performance_mode"] = false
     if (this.vm.s.vars["preferences.afm_enable"] === undefined) this.vm.s.vars["preferences.afm_enable"] = false
+    if (this.vm.s.vars["preferences.text_cps"] === undefined) {
+      const defCps = Number(ui?.config?.default_text_cps)
+      this.vm.s.vars["preferences.text_cps"] = Number.isFinite(defCps) ? defCps : 0
+    }
 
     this._raf = 0
     if (this.stage) this._startLoop()
+  }
+
+  _toRenpyLang(lang) {
+    if (!lang || lang === "none" || lang === "None") return null
+    const avail = new Set(this.boot.languages || Object.keys(this.ui?.translations || {}))
+    if (avail.has(lang)) return lang
+    if (lang === "ru") return avail.has("russian") ? "russian" : null
+    if (lang === "en") return avail.has("english") ? "english" : null
+    return lang
   }
 
   _loadAchievements() {
@@ -334,18 +358,40 @@ export class BSEngine {
         }
         return null
       },
-      "renpy.music.set_volume": ([vol = 1, delay = 0, ch = "music"]) => {
-        self.audio?.setVolume(String(ch || "music"), Number(vol) || 0, Number(delay) || 0)
+      "renpy.music.set_volume": ([vol = 1, delay = 0, ch = "music"], kw = {}) => {
+        self.audio?.setVolume(String(kw.channel || ch || "music"), Number(vol) || 0, Number(kw.delay ?? delay) || 0)
         return null
       },
-      "renpy.music.play": ([fn, ch = "music"]) => {
+      "renpy.music.play": ([fn, ch = "music"], kw = {}) => {
         const list = Array.isArray(fn) ? fn : [fn]
-        const coords = list.map((f) => self._findAsset(f, self.chunks.get(self.activeChunkId))).filter(Boolean)
-        if (coords.length) self.audio?.play(String(ch || "music"), coords, {})
+        const coords = list.map((f) => self._findAsset(f, self.chunks.get(self.activeChunkId)) || self.findUiAsset(f)).filter(Boolean)
+        if (coords.length) self.audio?.play(String(kw.channel || ch || "music"), coords, { loop: kw.loop, fadein: Number(kw.fadein || 0) })
         return null
       },
-      "renpy.music.stop": ([ch = "music", fadeout = 0]) => {
-        self.audio?.stop(String(ch || "music"), Number(fadeout) || 0)
+      "renpy.music.stop": ([ch = "music", fadeout = 0], kw = {}) => {
+        self.audio?.stop(String(kw.channel || ch || "music"), Number(kw.fadeout ?? fadeout) || 0)
+        return null
+      },
+      "renpy.sound.play": ([fn, ch = "sound"], kw = {}) => {
+        const list = Array.isArray(fn) ? fn : [fn]
+        const coords = list.map((f) => self._findAsset(f, self.chunks.get(self.activeChunkId)) || self.findUiAsset(f)).filter(Boolean)
+        if (coords.length) self.audio?.play(String(kw.channel || ch || "sound"), coords, { loop: kw.loop ?? false, fadein: Number(kw.fadein || 0) })
+        return null
+      },
+      "renpy.sound.stop": ([ch = "sound", fadeout = 0], kw = {}) => {
+        self.audio?.stop(String(kw.channel || ch || "sound"), Number(kw.fadeout ?? fadeout) || 0)
+        return null
+      },
+      "renpy.sound.set_volume": ([vol = 1, delay = 0, ch = "sound"], kw = {}) => {
+        self.audio?.setVolume(String(kw.channel || ch || "sound"), Number(vol) || 0, Number(kw.delay ?? delay) || 0)
+        return null
+      },
+      "renpy.change_language": ([lang = null]) => {
+        self.setLang(lang)
+        return null
+      },
+      "nvl_clear": () => {
+        self.nvlList.length = 0
         return null
       },
       "renpy.music.get_playing": ([ch = "music"]) => {
@@ -441,14 +487,43 @@ export class BSEngine {
     return this.ruUiStrings
   }
 
+  async ensureTlChunk(renpyLang, cid) {
+    if (!renpyLang || !cid) return null
+    if (renpyLang === "russian" && this.fetchRuChunk && !this.fetchTlChunk) {
+      return this.ensureRuChunk(cid)
+    }
+    if (!this.fetchTlChunk) return null
+    let lmap = this.tlChunks.get(renpyLang)
+    if (!lmap) {
+      lmap = new Map()
+      this.tlChunks.set(renpyLang, lmap)
+    }
+    if (lmap.has(cid)) return lmap.get(cid)
+    const pk = `${renpyLang}:${cid}`
+    if (!this.tlPromises.has(pk)) {
+      const p = Promise.resolve(this.fetchTlChunk(renpyLang, cid))
+        .then((data) => {
+          lmap.set(cid, data || { say: {}, str: {} })
+          return lmap.get(cid)
+        })
+        .catch(() => ({ say: {}, str: {} }))
+      this.tlPromises.set(pk, p)
+    }
+    return this.tlPromises.get(pk)
+  }
+
   async setLang(lang) {
     this.lang = lang
-    this.vm.s.vars["_preferences.language"] = lang === "ru" ? "russian" : null
-    if (lang === "ru") {
+    const rl = this._toRenpyLang(lang)
+    this.vm.s.vars["_preferences.language"] = rl
+    this.vm.s.vars["preferences.language"] = rl
+    if (rl === "russian" && this.fetchRuChunk && !this.fetchTlChunk) {
       await Promise.all([
         this.ensureRuUi(),
         this.activeChunkId ? this.ensureRuChunk(this.activeChunkId) : Promise.resolve(),
       ])
+    } else if (rl && this.activeChunkId && this.fetchTlChunk) {
+      await this.ensureTlChunk(rl, this.activeChunkId)
     }
     if (this.current) this.onState(this.current)
     else this.onState(null)
@@ -458,7 +533,10 @@ export class BSEngine {
   localizeUi(rawText) {
     if (!rawText) return ""
     let s = String(rawText)
-    if (this.lang === "ru") {
+    const rl = this._toRenpyLang(this.lang)
+    if (rl && this.ui?.translations?.[rl]?.[s]) {
+      s = this.ui.translations[rl][s]
+    } else if (this.lang === "ru" || rl === "russian") {
       const hit = this.ruUiStrings?.[s] || this.boot.ruCharNames?.[s]
       if (hit) s = hit
     }
@@ -476,15 +554,23 @@ export class BSEngine {
 
   localizeWho(whoName) {
     if (!whoName) return ""
-    if (this.lang === "ru" && this.boot.ruCharNames?.[whoName]) return this.boot.ruCharNames[whoName]
+    const rl = this._toRenpyLang(this.lang)
+    if (rl && this.ui?.translations?.[rl]?.[whoName]) return this.ui.translations[rl][whoName]
+    if ((this.lang === "ru" || rl === "russian") && this.boot.ruCharNames?.[whoName]) return this.boot.ruCharNames[whoName]
     return whoName
   }
 
   localizeSayRaw(pc, rawWhat) {
-    if (this.lang === "ru") {
-      const cid = this.chunkIdForPc(pc)
+    const rl = this._toRenpyLang(this.lang)
+    const cid = this.chunkIdForPc(pc)
+    if (rl && cid) {
+      const tlRec = this.tlChunks.get(rl)?.get(cid)?.say?.[String(pc)]
+      if (Array.isArray(tlRec) && typeof tlRec[1] === "string") return tlRec[1]
+      if (typeof tlRec === "string") return tlRec
+    }
+    if (this.lang === "ru" || rl === "russian") {
       const ru = cid && this.ruChunks.get(cid)?.say?.[String(pc)]
-      if (ru) return ru
+      if (ru) return Array.isArray(ru) ? ru[1] : ru
     }
     return rawWhat || ""
   }
@@ -494,7 +580,9 @@ export class BSEngine {
   }
 
   localizeStr(cid, rawText) {
-    if (this.lang === "ru") {
+    const rl = this._toRenpyLang(this.lang)
+    if (rl && this.ui?.translations?.[rl]?.[rawText]) return this.ui.translations[rl][rawText]
+    if (this.lang === "ru" || rl === "russian") {
       const ru = (cid && this.ruChunks.get(cid)?.str?.[rawText]) || this.boot.ruCharNames?.[rawText]
       if (ru) return ru
     }
@@ -503,6 +591,18 @@ export class BSEngine {
 
   localizeMenu(pc, rawText) {
     return stripTags(this.localizeStr(this.chunkIdForPc(pc), rawText))
+  }
+
+  fireSayCallback(event) {
+    const cb = this._activeSayChar?.callback
+    if (!cb || !cb.fn || !this.vm?.pyExec) return
+    try {
+      const args = [...(cb.args || []), event]
+      const kwargs = Object.assign({ interact: true }, cb.kwargs || {})
+      if (this.vm.pyExec.hasFunc && this.vm.pyExec.hasFunc(cb.fn)) {
+        this.vm.pyExec.callFunc(cb.fn, args, kwargs)
+      }
+    } catch {}
   }
 
   async newGame(label = null) {
@@ -514,6 +614,8 @@ export class BSEngine {
     this.overlayText = null
     this.current = null
     this.lastSay = null
+    this.nvlList = []
+    this._activeSayChar = null
     this.history = []
     this.redoHistory = []
     this.backlog = []
@@ -598,6 +700,10 @@ export class BSEngine {
   }
 
   async _stepInner(choice = null) {
+    if (this.current?.type === "say" && this._activeSayChar) {
+      this.fireSayCallback("end")
+      this._activeSayChar = null
+    }
     if (this.current && this.current.type !== "end" && this.current.type !== "pause") {
       // O(delta) VersionedObjectGraph checkpoint — records ONLY scene/audio meta + logPos!
       // Zero full-store cloning per click!
@@ -626,7 +732,10 @@ export class BSEngine {
         this._prefetchSuccessors(cid)
       }
       const chunk = this.chunks.get(cid) || (await this.ensureChunk(cid))
-      if (this.lang === "ru" && !this.ruChunks.has(cid)) {
+      const rl = this._toRenpyLang(this.lang)
+      if (rl && this.fetchTlChunk && !this.tlChunks.get(rl)?.has(cid)) {
+        await this.ensureTlChunk(rl, cid)
+      } else if (this.lang === "ru" && this.fetchRuChunk && !this.ruChunks.has(cid)) {
         await this.ensureRuChunk(cid)
       }
       const ins = chunk.code[String(pc)]
@@ -689,6 +798,10 @@ export class BSEngine {
         let whatTextAlign = null
         let hideWho = false
         let charKey = whoKey
+        let whatPrefix = ""
+        let whatSuffix = ""
+        let charKind = "adv"
+        let charObj = null
         let combinedParts = [{ pc, rawWhat }]
 
         if (whoKey === "extend" && this.lastSay) {
@@ -703,9 +816,14 @@ export class BSEngine {
           whatTextAlign = this.lastSay.whatTextAlign
           hideWho = this.lastSay.hideWho
           charKey = this.lastSay.whoKey
+          whatPrefix = this.lastSay.whatPrefix || ""
+          whatSuffix = this.lastSay.whatSuffix || ""
+          charKind = this.lastSay.kind || "adv"
+          charObj = charKey ? this.boot.characters[charKey] : null
           combinedParts = [...this.lastSay.parts, { pc, rawWhat }]
         } else {
           const ch = whoKey ? this.boot.characters[whoKey] : null
+          charObj = ch
           whoName = ch ? ch.name : whoKey
           whoColor = normHex(ch?.color || ch?.who_color) || null
           whatColor = normHex(ch?.what_color) || null
@@ -715,14 +833,15 @@ export class BSEngine {
           whatStyle = ch?.what_style || null
           whoStyle = ch?.who_style || null
           whatTextAlign = ch?.what_text_align ?? null
+          whatPrefix = ch?.what_prefix || ""
+          whatSuffix = ch?.what_suffix || ""
+          charKind = ch?.kind || (ch?.screen === "nvl" ? "nvl" : "adv")
           hideWho = typeof whoColor === "string" && /^#[0-9a-fA-F]{6}00$/.test(whoColor)
         }
 
         const nw = /\{nw\}/.test(rawWhat || "")
         const visibleText = stripTags(rawWhat).trim()
 
-        // Ren'Py non-interactive Say (e.g. menu caption `Say(interact=False)`):
-        // Never pause for a click; update lastSay only if it carries visible caption text.
         if (!interact) {
           if (visibleText) {
             this.lastSay = {
@@ -739,17 +858,22 @@ export class BSEngine {
               whatStyle,
               whoStyle,
               whatTextAlign,
+              whatPrefix,
+              whatSuffix,
+              kind: charKind,
               hideWho,
               rawWhat,
               parts: combinedParts,
               nw: false,
             }
+            if (charKind === "nvl") {
+              this.nvlList.push({ who: hideWho ? null : whoName, what: whatPrefix + rawWhat + whatSuffix, who_color: whoColor, what_color: whatColor })
+              if (this.nvlList.length > 40) this.nvlList.shift()
+            }
           }
           continue
         }
 
-        // Silent `{w=N}{nw}` timing beats (e.g. `p "{w=0.3}{nw}"` in Tower):
-        // Execute as a clean timed pause without flashing an empty say box!
         if (nw && !visibleText) {
           const wm = /\{w=([0-9.]+)\}/.exec(rawWhat || "")
           const dur = wm ? parseFloat(wm[1]) : 0.25
@@ -764,6 +888,11 @@ export class BSEngine {
 
         const wm = /\{w=([0-9.]+)\}/.exec(rawWhat || "")
         const waitSec = wm ? parseFloat(wm[1]) : null
+        this._activeSayChar = charObj || null
+        if (charKind === "nvl") {
+          this.nvlList.push({ who: hideWho ? null : whoName, what: whatPrefix + rawWhat + whatSuffix, who_color: whoColor, what_color: whatColor })
+          if (this.nvlList.length > 40) this.nvlList.shift()
+        }
         this.current = {
           type: "say",
           pc,
@@ -778,6 +907,9 @@ export class BSEngine {
           whatStyle,
           whoStyle,
           whatTextAlign,
+          whatPrefix,
+          whatSuffix,
+          kind: charKind,
           hideWho,
           rawWhat,
           parts: combinedParts,
@@ -785,8 +917,9 @@ export class BSEngine {
           waitSec,
         }
         this.lastSay = this.current
-        this.backlog.push({ pc, who: hideWho ? "" : whoName, color: whatColor, rawWhat })
+        this.backlog.push({ pc, who: hideWho ? "" : whoName, color: whatColor, rawWhat: whatPrefix + rawWhat + whatSuffix })
         if (this.backlog.length > 200) this.backlog.shift()
+        this.fireSayCallback("show")
         this._runPredict(pc, next, chunk)
         this.onState(this.current)
         return this.current
@@ -839,7 +972,11 @@ export class BSEngine {
           dst = s.stack.pop() ?? -1
           break
         case "python":
-          vm.suite(x)
+          try {
+            vm.suite(x)
+          } catch {
+            this.stats.barriersHit++
+          }
           break
         case "if":
           for (const [cond, target] of x) {
@@ -1151,11 +1288,15 @@ export class BSEngine {
       if (idx >= 0) list.splice(idx, 1)
       if (this.tagLayer.get(tag) === layerName) this.tagLayer.delete(tag)
     } else if (vop.op === "with" && vop.tr) {
-      let maskCoord = null
-      if (vop.tr.kind === "imagedissolve" && vop.tr.img) {
-        maskCoord = this._findAsset(vop.tr.img, chunk) || this.findUiAsset(vop.tr.img)
+      let tr = vop.tr
+      if (tr.kind === "named" && tr.name && this.boot.transitions?.[tr.name]) {
+        tr = this.boot.transitions[tr.name]
       }
-      this.stage?.startTransition(vop.tr, maskCoord)
+      let maskCoord = null
+      if (tr.kind === "imagedissolve" && tr.img) {
+        maskCoord = this._findAsset(tr.img, chunk) || this.findUiAsset(tr.img)
+      }
+      this.stage?.startTransition(tr, maskCoord)
     }
   }
 
@@ -1290,6 +1431,7 @@ export class BSEngine {
       const nm = (paren >= 0 ? s.slice(0, paren) : s).trim()
       // Parse Position(xpos=..., ypos=..., ...) / Transform(...) kwargs directly!
       if ((nm === "Position" || nm === "Transform") && paren >= 0) {
+        if (nm === "Position") props._fromPosition = true
         const inner = s.slice(paren + 1, s.lastIndexOf(")"))
         const rx = /([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(-?[0-9]+(?:\.[0-9]+)?)/g
         let m
@@ -1329,16 +1471,35 @@ export class BSEngine {
   }
 
   _resolveImage(name, elapsedMs, chunk, depth = 0) {
-    if (!name || depth > 8) return null
-    const [spec, owner] = this._findImageSpec(name, chunk)
-    if (!spec) {
-      const coord = this._findAsset(name, chunk) || this.findUiAsset(name)
-      if (coord) return { kind: "image", coord, shader: null, uniforms: {} }
-      if (name === "bg black" || name === "black") return { kind: "solid", color: "#000000" }
-      return null
+    if (!name || depth > 9) return null
+    let spec = null
+    let owner = chunk
+    if (typeof name === "object") {
+      spec = name
+    } else {
+      ;[spec, owner] = this._findImageSpec(name, chunk)
+      if (!spec) {
+        const coord = this._findAsset(name, chunk) || this.findUiAsset(name)
+        if (coord) return { kind: "image", coord, shader: null, uniforms: {} }
+        if (name === "bg black" || name === "black") return { kind: "solid", color: "#000000" }
+        return null
+      }
     }
     if (spec.kind === "solid") return { kind: "solid", color: spec.color || "#000000" }
     if (spec.kind === "null") return null
+    if (spec.kind === "ref") return this._resolveImage(spec.name, elapsedMs, owner, depth + 1)
+    if (spec.kind === "offset") {
+      const sub = this._resolveImage(spec.child, elapsedMs, owner, depth + 1)
+      if (!sub) return null
+      const [ox, oy] = Array.isArray(spec.pos) ? spec.pos : [0, 0]
+      sub.extraProps = Object.assign({}, sub.extraProps, { xoffset: (sub.extraProps?.xoffset || 0) + ox, yoffset: (sub.extraProps?.yoffset || 0) + oy })
+      return sub
+    }
+    if (spec.kind === "while_speaking") {
+      const curSp = this.vm.graph ? this.vm.graph.readVar("speaking") : this.vm.s.vars["speaking"]
+      const target = curSp === spec.name ? spec.speaking : spec.done
+      return this._resolveImage(target, elapsedMs, owner, depth + 1)
+    }
     if (spec.kind === "file") {
       const coord = this._findAsset(spec.path, owner) || this.findUiAsset(spec.path)
       return coord ? { kind: "image", coord, shader: null, uniforms: {} } : null
@@ -1361,23 +1522,35 @@ export class BSEngine {
       }
     }
     if (spec.kind === "switch") {
-      for (const [cond, ref] of spec.branches) {
-        try {
-          if (truth(this.vm.expr(cond))) {
-            const sub = this._resolveImage(ref[0], elapsedMs, owner, depth + 1)
-            if (sub && ref[1]) {
-              const uniforms = sub.uniforms || {}
-              const extraProps = {}
-              const sh = this._applyShaderTransform(ref[1], extraProps, uniforms)
-              if (sh) sub.shader = sh
-              sub.uniforms = uniforms
-              if (Object.keys(extraProps).length) sub.extraProps = Object.assign(sub.extraProps || {}, extraProps)
+      const gVer = this.vm.graph?.version ?? -1
+      const cached = gVer >= 0 ? this._switchCache.get(spec) : null
+      let pickedIdx = -1
+      if (cached && cached.ver === gVer) {
+        pickedIdx = cached.idx
+      } else {
+        for (let bi = 0; bi < (spec.branches || []).length; bi++) {
+          const [cond] = spec.branches[bi]
+          try {
+            if (truth(this.vm.expr(cond))) {
+              pickedIdx = bi
+              break
             }
-            return sub
-          }
-        } catch {}
+          } catch {}
+        }
+        if (gVer >= 0) this._switchCache.set(spec, { ver: gVer, idx: pickedIdx })
       }
-      return null
+      if (pickedIdx < 0) return null
+      const [, ref] = spec.branches[pickedIdx]
+      const sub = this._resolveImage(ref[0], elapsedMs, owner, depth + 1)
+      if (sub && ref[1]) {
+        const uniforms = sub.uniforms || {}
+        const extraProps = {}
+        const sh = this._applyShaderTransform(ref[1], extraProps, uniforms)
+        if (sh) sub.shader = sh
+        sub.uniforms = uniforms
+        if (Object.keys(extraProps).length) sub.extraProps = Object.assign(sub.extraProps || {}, extraProps)
+      }
+      return sub
     }
     if (spec.kind === "composite") {
       const layers = spec.layers || []
@@ -1385,7 +1558,7 @@ export class BSEngine {
       for (let i = 0; i + 1 < layers.length; i += 2) {
         const pos = Array.isArray(layers[i]) ? layers[i] : [0, 0]
         const childSpec = layers[i + 1]
-        if (typeof childSpec !== "string") continue
+        if (typeof childSpec !== "string" && (typeof childSpec !== "object" || !childSpec)) continue
         const sub = this._resolveImage(childSpec, elapsedMs, owner, depth + 1)
         if (sub) children.push({ x: Number(pos[0]) || 0, y: Number(pos[1]) || 0, item: sub })
       }
@@ -1438,27 +1611,63 @@ export class BSEngine {
     if (spec.kind === "atl") {
       const frames = []
       let repeats = false
-      for (const st of spec.ops || []) {
-        if (st.op === "repeat") {
-          repeats = true
-          continue
+      const atlProps = {}
+      const pickChoice = (choices, seed) => {
+        if (!choices || !choices.length) return []
+        const weights = choices.map((c) => (typeof c[0] === "number" && c[0] > 0 ? c[0] : 1))
+        const sum = weights.reduce((a, b) => a + b, 0)
+        const h = ((Math.imul(seed ^ 0x9e3779b1, 0x85ebca6b) >>> 0) / 4294967296) * sum
+        let acc = 0
+        for (let i = 0; i < choices.length; i++) {
+          acc += weights[i]
+          if (h <= acc) return choices[i][1] || []
         }
-        if (st.op === "step") {
-          const ch = st.children?.[0]
-          // Ren'Py ATL pause step serializes numeric duration either in st.dur or st.children[0]!
-          const dur =
-            typeof st.dur === "number" && st.dur > 0
-              ? st.dur * 1000
-              : typeof ch === "number" && ch > 0
-                ? ch * 1000
-                : 0
-          if (typeof ch === "string") {
-            frames.push({ child: ch, dur: dur || 180 })
-          } else if (dur > 0 && frames.length) {
-            frames[frames.length - 1].dur = dur
+        return choices[choices.length - 1][1] || []
+      }
+      const cycleSeed = Math.floor(elapsedMs / 3500) + depth * 31
+      const walkOps = (ops, choiceIdx = 0) => {
+        for (const st of ops || []) {
+          if (!st) continue
+          if (st.op === "repeat") {
+            repeats = true
+            continue
+          }
+          if (st.op === "block") {
+            walkOps(st.ops, choiceIdx)
+            continue
+          }
+          if (st.op === "parallel") {
+            if (st.blocks?.[0]) walkOps(st.blocks[0], choiceIdx)
+            continue
+          }
+          if (st.op === "choice") {
+            const chosen = pickChoice(st.choices, cycleSeed + choiceIdx * 17)
+            choiceIdx++
+            walkOps(chosen, choiceIdx)
+            continue
+          }
+          if (st.op === "step") {
+            const ch = st.children?.[0]
+            if (st.props && typeof st.props === "object") {
+              for (const [pk, pv] of Object.entries(st.props)) {
+                if (typeof pv === "number") atlProps[pk] = pv
+              }
+            }
+            const dur =
+              typeof st.dur === "number" && st.dur > 0
+                ? st.dur * 1000
+                : typeof ch === "number" && ch > 0
+                  ? ch * 1000
+                  : 0
+            if (typeof ch === "string" || (ch && typeof ch === "object" && ch.kind)) {
+              frames.push({ child: ch, dur: dur || 180 })
+            } else if (dur > 0 && frames.length) {
+              frames[frames.length - 1].dur = dur
+            }
           }
         }
       }
+      walkOps(spec.ops)
       if (!frames.length) return null
       const totalDur = frames.reduce((a, f) => a + f.dur, 0)
       for (const f of frames) {
@@ -1474,7 +1683,11 @@ export class BSEngine {
         }
         t -= f.dur
       }
-      return this._resolveImage(pick.child, elapsedMs, owner, depth + 1)
+      const res = this._resolveImage(pick.child, elapsedMs, owner, depth + 1)
+      if (res && Object.keys(atlProps).length) {
+        res.extraProps = Object.assign({}, atlProps, res.extraProps || {})
+      }
+      return res
     }
     return null
   }
@@ -1504,20 +1717,22 @@ export class BSEngine {
         }
       }
     }
-    const pushResolved = (drawList, res, mergedProps, shader, uniforms, parallax, compBox = null, compOff = null) => {
+    const pushResolved = (drawList, res, mergedProps, shader, uniforms, parallax, compBox = null, compOff = null, meta = null) => {
       if (!res) return
       if (res.kind === "composite" && Array.isArray(res.children)) {
-        const box = res.size || compBox
+        // In Ren'Py, Fixed() (used by LiveComposite/MultiBox) fills the screen (W x H) unless explicit size is given!
+        const box = res.size || compBox || [this.stage?.W || 1920, this.stage?.H || 1080]
         for (const ch of res.children) {
           const ox = (compOff ? compOff[0] : 0) + (ch.x || 0)
           const oy = (compOff ? compOff[1] : 0) + (ch.y || 0)
           const subProps = ch.item.extraProps ? Object.assign({}, mergedProps, ch.item.extraProps) : mergedProps
-          pushResolved(drawList, ch.item, subProps, shader || ch.item.shader || null, Object.assign({}, uniforms, ch.item.uniforms || {}), parallax, box, [ox, oy])
+          pushResolved(drawList, ch.item, subProps, shader || ch.item.shader || null, Object.assign({}, uniforms, ch.item.uniforms || {}), parallax, box, [ox, oy], meta)
         }
         return
       }
       drawList.push({
         ...res,
+        ...(meta || null),
         props: mergedProps,
         shader: shader || res.shader || null,
         uniforms,
@@ -1532,7 +1747,7 @@ export class BSEngine {
         for (const item of this.backdropOverride) drawList.push(item)
       } else {
         // Iterate in EXACT Ren'Py config.layers order (master -> farback -> back -> front -> inyourface)
-        const parallaxOn = this.vm.s.vars["persistent.parallax_on"] !== false
+        const parallaxOn = (this.vm.graph ? this.vm.graph.readVar("persistent.parallax_on") : this.vm.s.vars["persistent.parallax_on"]) !== false
         for (const layerName of this.layerOrder) {
           const list = this.layers.get(layerName)
           if (!list || !list.length) continue
@@ -1554,10 +1769,11 @@ export class BSEngine {
               if (typeof ltf.props.blur === "number") mergedProps.blur = Math.max(mergedProps.blur || 0, ltf.props.blur)
             }
             const mergedUniforms = Object.assign({}, res.uniforms || {}, tf.uniforms, ltf?.uniforms || {})
-            pushResolved(drawList, res, mergedProps, tf.shader || ltf?.shader || res.shader || null, mergedUniforms, parallax)
+            pushResolved(drawList, res, mergedProps, tf.shader || ltf?.shader || res.shader || null, mergedUniforms, parallax, null, null, { layer: layerName, tag: it.tag, name: it.name })
           }
         }
       }
+      this._lastDrawList = drawList
       this.stage.render(drawList, now)
       this._raf = requestAnimationFrame(tick)
     }

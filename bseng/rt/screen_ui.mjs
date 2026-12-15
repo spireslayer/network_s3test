@@ -84,6 +84,11 @@ export class ScreenUI {
 
     this.menuStack = [] // e.g. ["main_menu"] or ["preferences"] or ["save"]
     this.screenVars = new Map() // screenName -> { varName: val } for SetScreenVariable
+    this.transientScreens = new Map() // screenName -> scope for ShowTransient(...)
+    this._mountedOnShow = new Set() // screenName already ran `on "show"` in current mount
+    this._screenAnims = [] // active live ATL/transform DOM animations inside screens
+    this._screenAnimRaf = 0
+    this._tw = null // { pc, timer, el, fullText, done, resolveOpts }
     this.confirmModal = null // { message, yesAction, noAction }
     this.filePage = 1
     this.fileMode = "load" // "save" | "load"
@@ -140,11 +145,120 @@ export class ScreenUI {
     window.removeEventListener("keydown", this._onKeyDown)
     this.stopAuto()
     this.stopSkip()
+    this._stopTypewriter(false)
+    if (this._screenAnimRaf) cancelAnimationFrame(this._screenAnimRaf)
+    this._screenAnimRaf = 0
     for (const rec of this._activeTimers.values()) clearTimeout(rec.id)
     this._activeTimers.clear()
     for (const url of this.imgUrls.values()) {
       if (url) URL.revokeObjectURL(url)
     }
+  }
+
+  _stopTypewriter(fireDone = false) {
+    if (this._tw?.timer) clearTimeout(this._tw.timer)
+    if (fireDone && this._tw && !this._tw.done) {
+      this._tw.done = true
+      if (this._tw.el && this._tw.el.isConnected) {
+        renderRichText(this._tw.el, this._tw.fullText, this._tw.resolveOpts)
+      }
+      this.engine.fireSayCallback?.("slow_done")
+    }
+    this._tw = null
+  }
+
+  isTypewriterRunning() {
+    return !!(this._tw && !this._tw.done)
+  }
+
+  finishTypewriter() {
+    if (!this.isTypewriterRunning()) return false
+    this._stopTypewriter(true)
+    return true
+  }
+
+  _startTypewriter(el, rawText, pc, resolveOpts) {
+    // Strip {nw} and parse inline {w=N} / {p} / {fast} / {cps=N}
+    const textCpsPref = Number(this.engine.vm?.s?.vars?.["preferences.text_cps"] ?? 0)
+    const hasWaitTag = /\{w(?:=[0-9.]+)?\}|\{p(?:=[0-9.]+)?\}/.test(rawText)
+    const hasCallback = !!this.engine._activeSayChar?.callback
+    const wantsSlow = textCpsPref > 0 || hasWaitTag || hasCallback
+
+    // If we already finished this exact PC (e.g. re-render on font load or hover), show full immediately!
+    if (!wantsSlow || (this._tw && this._tw.pc === pc && this._tw.done)) {
+      renderRichText(el, rawText, resolveOpts)
+      if (hasCallback && (!this._tw || this._tw.pc !== pc)) {
+        this._tw = { pc, timer: 0, el, fullText: rawText, done: true, resolveOpts }
+        this.engine.fireSayCallback?.("slow_done")
+      }
+      return
+    }
+
+    // Build timeline segments of { text, pauseMs, cps }
+    const baseCps = textCpsPref > 0 ? Math.max(15, textCpsPref) : 55
+    const fullClean = rawText
+    // Tokenize tags vs characters so Ren'Py tags like {i}, {color=...} never break mid-reveal
+    const tokens = []
+    let i = 0
+    while (i < rawText.length) {
+      if (rawText[i] === "{") {
+        const close = rawText.indexOf("}", i)
+        if (close > i) {
+          const tag = rawText.slice(i, close + 1)
+          const wm = /^\{(?:w|p)=([0-9.]+)\}$/.exec(tag)
+          if (wm) {
+            tokens.push({ pauseMs: Math.round(parseFloat(wm[1]) * 1000) })
+          } else if (tag === "{w}" || tag === "{p}") {
+            tokens.push({ pauseMs: 420 })
+          } else if (tag === "{fast}") {
+            tokens.push({ fast: true })
+          } else {
+            tokens.push({ tag })
+          }
+          i = close + 1
+          continue
+        }
+      }
+      tokens.push({ ch: rawText[i] })
+      i++
+    }
+
+    if (this._tw?.timer) clearTimeout(this._tw.timer)
+    const tw = { pc, timer: 0, el, fullText: fullClean, done: false, resolveOpts }
+    this._tw = tw
+
+    let idx = 0
+    let acc = ""
+    const stepMs = Math.max(16, Math.round(1000 / baseCps))
+    const charsPerTick = Math.max(1, Math.round((baseCps * stepMs) / 1000))
+
+    const tick = () => {
+      if (this._tw !== tw || tw.done || !el.isConnected) return
+      let emitted = 0
+      let pauseMs = 0
+      while (idx < tokens.length && emitted < charsPerTick) {
+        const tok = tokens[idx++]
+        if (tok.tag) {
+          acc += tok.tag
+        } else if (tok.pauseMs) {
+          pauseMs = tok.pauseMs
+          break
+        } else if (tok.fast) {
+          // Reveal everything before {fast} already accumulated; continue immediately
+        } else if (tok.ch) {
+          acc += tok.ch
+          emitted++
+        }
+      }
+      renderRichText(el, acc, resolveOpts)
+      if (idx >= tokens.length) {
+        tw.done = true
+        this.engine.fireSayCallback?.("slow_done")
+        return
+      }
+      tw.timer = setTimeout(tick, pauseMs > 0 ? pauseMs : stepMs)
+    }
+    tick()
   }
 
   fitTo(wrapW, wrapH) {
@@ -155,7 +269,7 @@ export class ScreenUI {
   }
 
   _langKey() {
-    return this.engine.lang === "ru" ? "russian" : null
+    return this.engine._toRenpyLang ? this.engine._toRenpyLang(this.engine.lang) : (this.engine.lang === "ru" ? "russian" : null)
   }
 
   _activeGui() {
@@ -483,15 +597,17 @@ export class ScreenUI {
       }
       return null
     }
-    // Exact Ren'Py [prefix_] search order: e.g. selected_hover -> selected_idle -> selected -> hover -> idle -> ""
+    // Exact Ren'Py [prefix_] search order: NEVER fall back idle -> "" when template has [prefix_]
+    // (otherwise hover/generic background leaks onto idle buttons like Tiny Bunny's white brush!).
+    const hasPrefix = tpl.includes("[prefix_]")
     const chain =
       state === "selected_hover"
-        ? ["selected_hover", "selected_idle", "selected", "hover", "idle", ""]
+        ? ["selected_hover", "selected_idle", "selected", "hover", "idle"]
         : state === "selected_idle"
-          ? ["selected_idle", "selected", "idle", ""]
+          ? ["selected_idle", "selected", "idle"]
           : state === "hover"
-            ? ["hover", "idle", ""]
-            : ["idle", ""]
+            ? ["hover", "idle", ...(hasPrefix ? [] : [""])]
+            : ["idle", ...(hasPrefix ? [] : [""])]
     for (const st of chain) {
       const cand = tpl.includes("%s")
         ? tpl.replace(/%s/g, st || "idle")
@@ -719,7 +835,9 @@ export class ScreenUI {
       case "idx": {
         const obj = this._eval(expr[1], scope)
         const k = this._eval(expr[2], scope)
-        return obj != null ? obj[k] : null
+        if (obj == null) return null
+        if (k === null && Object.prototype.hasOwnProperty.call(obj, "__none__")) return obj["__none__"]
+        return obj[k]
       }
       case "list": return expr[1].map((e) => this._eval(e, scope))
       case "dict": {
@@ -799,7 +917,7 @@ export class ScreenUI {
       const keys = Object.keys(this.engine.saveSlots)
       return keys.length ? keys[0] : null
     }
-    if (name === "_preferences.language") return this._langKey()
+    if (name === "_preferences.language" || name === "preferences.language") return this._langKey()
     if (name.startsWith("gui.")) {
       const k = name.slice(4)
       const g = this._activeGui()
@@ -823,6 +941,7 @@ export class ScreenUI {
     }
     if (name in this.engine.vm.s.vars) return this.engine.vm.s.vars[name]
     if (name in (this.engine.boot.defaults || {})) return this.engine.boot.defaults[name]
+    if (this.engine.boot.transforms?.[name] || this.ui?.transforms?.[name]) return { __transform__: name }
     return null
   }
 
@@ -897,11 +1016,20 @@ export class ScreenUI {
       const key = `${this.filePage}-${slot}`
       return this.engine.saveSlots[key]?.desc || ""
     }
-    // Dispatch game-defined `init python` helper functions (e.g. `translated_file_name`) via Semantic Python IR!
+    // Dispatch game-defined `init python` helper functions (pyIrFunctions OR lowered scan.py functions!)
     if (this.engine?.boot?.pyIrFunctions?.[fname] && this.engine.vm?.pyExec) {
       try {
         return this.engine.vm.pyExec.callFunc(fname, evalArgs(), evalKw())
-      } catch {}
+      } catch {
+        return false
+      }
+    }
+    if (this.engine?.boot?.functions?.[fname] && this.engine.vm?.call) {
+      try {
+        return this.engine.vm.call(fname, evalArgs())
+      } catch {
+        return false
+      }
     }
     // Screen Actions (returned as declarative descriptors and executed on click/event)
     return { __action__: fname, args: evalArgs(), kw: evalKw() }
@@ -1007,12 +1135,22 @@ export class ScreenUI {
       case "Show":
         if (args[0] || kw.screen) this.openScreen(args[0] || kw.screen)
         return
+      case "ShowTransient": {
+        const nm = args[0] || kw.screen
+        if (nm && this.ui.screens?.[nm]) {
+          this.transientScreens.set(nm, Object.assign({}, kw))
+          this.render()
+        }
+        return
+      }
       case "Hide":
         if (args[0] || kw.screen) {
           const nm = args[0] || kw.screen
           const idx = this.menuStack.indexOf(nm)
           if (idx >= 0) this.menuStack.splice(idx, 1)
           if (this.engine.activeScreens.has(nm)) this.engine.activeScreens.delete(nm)
+          if (this.transientScreens.has(nm)) this.transientScreens.delete(nm)
+          this._mountedOnShow.delete(nm)
           this._syncBackdrop()
           this.render()
         }
@@ -1084,18 +1222,12 @@ export class ScreenUI {
         await this._runAction(args[0])
         return
       case "Language": {
-        const lang = args[0]
-        if (lang === null || lang === undefined || lang === "english") {
-          await this.engine.setLang("en")
-          this._preloadPrimaryFonts()
-          this.render()
-        } else if (lang === "russian") {
-          await this.engine.setLang("ru")
-          this._preloadPrimaryFonts()
-          this.render()
-        } else {
-          this.showToast(`Language "${lang}" pack not loaded in web build (EN / RU instant).`)
-        }
+        const lang = args[0] ?? null
+        this.transientScreens.clear()
+        this._mountedOnShow.clear()
+        await this.engine.setLang(lang)
+        this._preloadPrimaryFonts()
+        this.render()
         return
       }
       case "SetVariable": {
@@ -1107,7 +1239,10 @@ export class ScreenUI {
       }
       case "SetScreenVariable": {
         const [k, v] = args
-        const top = this.menuStack[this.menuStack.length - 1] || this.engine.current?.screen
+        const top =
+          this.menuStack[this.menuStack.length - 1] ||
+          (this.engine.current?.type === "call_screen" ? this.engine.current.screen : null) ||
+          [...this.engine.activeScreens.keys()].slice(-1)[0]
         if (top && k) {
           if (!this.screenVars.has(top)) this.screenVars.set(top, {})
           this.screenVars.get(top)[k] = v
@@ -1225,6 +1360,7 @@ export class ScreenUI {
     if (e.key === " " || e.key === "Enter") {
       if (this.engine.current?.type === "say" || this.engine.current?.type === "pause") {
         e.preventDefault()
+        if (this.finishTypewriter()) return
         this.stopAuto()
         this.stopSkip()
         this.engine.step()
@@ -1241,7 +1377,19 @@ export class ScreenUI {
   // ---------- Styling & Layout Helpers (Virtual 1920x1080 Pixels) ----------
 
   _applyPlacement(el, st, parentLayout) {
-    if (st.xsize != null) el.style.width = posPx(st.xsize, this.vW) + "px"
+    // Guard Ren'Py Window xsize vs horizontal padding (e.g. Roadwarden choice_button xsize=200, padding=150):
+    // CSS border-box would crush content width to 0px if paddingL + paddingR >= xsize!
+    const padL = Number(st.left_padding ?? st.xpadding ?? (Array.isArray(st.padding) ? st.padding[0] : st.padding) ?? 0)
+    const padR = Number(st.right_padding ?? st.xpadding ?? (Array.isArray(st.padding) ? st.padding[2] : st.padding) ?? 0)
+    const xsizePx = st.xsize != null ? posPx(st.xsize, this.vW) : null
+    if (xsizePx != null) {
+      if (padL + padR >= xsizePx - 16) {
+        el.style.minWidth = xsizePx + "px"
+        el.style.width = "auto"
+      } else {
+        el.style.width = xsizePx + "px"
+      }
+    }
     if (st.ysize != null) el.style.height = posPx(st.ysize, this.vH) + "px"
     if (st.xysize && Array.isArray(st.xysize)) {
       el.style.width = posPx(st.xysize[0], this.vW) + "px"
@@ -1249,9 +1397,9 @@ export class ScreenUI {
     }
     if (st.xmaximum != null) el.style.maxWidth = posPx(st.xmaximum, this.vW) + "px"
     if (st.ymaximum != null) el.style.maxHeight = posPx(st.ymaximum, this.vH) + "px"
-    if (st.xminimum != null) el.style.minWidth = posPx(st.xminimum, this.vW) + "px"
-    if (st.yminimum != null) el.style.minHeight = posPx(st.yminimum, this.vH) + "px"
-    if (st.min_width != null) el.style.minWidth = posPx(st.min_width, this.vW) + "px"
+    if (st.xminimum != null && st.xminimum > 0 && xsizePx == null) el.style.minWidth = posPx(st.xminimum, this.vW) + "px"
+    if (st.yminimum != null && st.yminimum > 0 && st.ysize == null) el.style.minHeight = posPx(st.yminimum, this.vH) + "px"
+    if (st.min_width != null && st.min_width > 0 && !(st.xminimum > 0) && xsizePx == null) el.style.minWidth = posPx(st.min_width, this.vW) + "px"
     if (st.xfill) el.style.width = "100%"
     if (st.yfill) el.style.height = "100%"
     if (Array.isArray(st.padding)) {
@@ -1390,10 +1538,103 @@ export class ScreenUI {
     }
   }
 
+  _extractTransformStates(atVal) {
+    const list = Array.isArray(atVal) ? atVal : atVal ? [atVal] : []
+    const init = {}
+    const onIdle = {}
+    const onHover = {}
+    let idleDur = 0.2
+    let hoverDur = 0.2
+    const readSteps = (ops, dst, durRef) => {
+      for (const st of ops || []) {
+        if (!st) continue
+        if (st.op === "parallel" && Array.isArray(st.blocks)) {
+          for (const b of st.blocks) readSteps(b, dst, durRef)
+          continue
+        }
+        if (st.op === "block" && Array.isArray(st.ops)) {
+          readSteps(st.ops, dst, durRef)
+          continue
+        }
+        if (st.op === "step") {
+          if (typeof st.dur === "number" && st.dur > 0 && st.dur < 2.0) durRef.d = st.dur
+          if (st.props) {
+            for (const [k, v] of Object.entries(st.props)) {
+              if (typeof v === "number") {
+                // Keep first target state for hover/idle (ignore subsequent flicker loops like mm_but 10s blink)
+                if (!(k in dst)) dst[k] = v
+              }
+            }
+          }
+        }
+      }
+    }
+    for (const item of list) {
+      const tfName = typeof item === "string" ? item : item?.__transform__
+      if (!tfName) continue
+      const tf = this.engine.boot.transforms?.[tfName] || this.ui?.transforms?.[tfName]
+      const ops = tf?.ops || tf?.steps || []
+      for (const st of ops) {
+        if (st.op === "step" && st.props) {
+          for (const [k, v] of Object.entries(st.props)) {
+            if (typeof v === "number") init[k] = v
+          }
+        } else if (st.op === "on" && st.handlers) {
+          for (const [hk, hOps] of Object.entries(st.handlers)) {
+            if (hk.includes("idle") && !hk.includes("selected")) {
+              const d = { d: idleDur }
+              readSteps(hOps, onIdle, d)
+              idleDur = d.d
+            } else if (hk.includes("hover") && !hk.includes("selected")) {
+              const d = { d: hoverDur }
+              readSteps(hOps, onHover, d)
+              hoverDur = d.d
+            }
+          }
+        }
+      }
+    }
+    const hasIdle = Object.keys(onIdle).length > 0 || Object.keys(init).length > 0
+    const hasHover = Object.keys(onHover).length > 0
+    if (!hasIdle && !hasHover) return null
+    return { init, onIdle, onHover, idleDur, hoverDur }
+  }
+
+  _applyWidgetAtTransform(el, atVal) {
+    const info = this._extractTransformStates(atVal)
+    if (!info) return
+    const baseTransform = el.style.transform || ""
+    const applyProps = (p, durSec) => {
+      if (durSec > 0) {
+        const tr = `opacity ${durSec}s ease, transform ${durSec}s ease`
+        el.style.transition = el.style.transition ? `${el.style.transition}, ${tr}` : tr
+      }
+      if (typeof p.alpha === "number") el.style.opacity = String(Math.max(0, Math.min(1, p.alpha)))
+      const dx = typeof p.xpos === "number" && Math.abs(p.xpos) > 1 ? p.xpos : (typeof p.xoffset === "number" ? p.xoffset : 0)
+      const dy = typeof p.ypos === "number" && Math.abs(p.ypos) > 1 ? p.ypos : (typeof p.yoffset === "number" ? p.yoffset : 0)
+      if (dx !== 0 || dy !== 0) {
+        el.style.transform = `${baseTransform} translate(${dx}px, ${dy}px)`.trim()
+      } else {
+        el.style.transform = baseTransform
+      }
+    }
+    const startProps = Object.assign({}, info.init, info.onIdle)
+    applyProps(startProps, 0)
+    if (Object.keys(info.onHover).length > 0) {
+      el.addEventListener("pointerenter", () => applyProps(info.onHover, info.hoverDur))
+      el.addEventListener("pointerleave", () => applyProps(startProps, info.idleDur))
+    }
+  }
+
   _applyBackground(el, bg, state = "idle") {
-    if (!bg) return
+    if (!bg) {
+      el.style.backgroundImage = "none"
+      el.style.backgroundColor = "transparent"
+      return
+    }
     if (typeof bg === "string") {
       if (bg.startsWith("#")) {
+        el.style.backgroundImage = "none"
         el.style.backgroundColor = bg
       } else {
         const resolved = this._resolveAutoImage(bg, state)
@@ -1402,10 +1643,29 @@ export class ScreenUI {
           el.style.backgroundImage = `url("${url}")`
           el.style.backgroundSize = "100% 100%"
           el.style.backgroundRepeat = "no-repeat"
+          el.style.backgroundPosition = "center"
+        } else {
+          el.style.backgroundImage = "none"
         }
       }
     } else if (bg.__solid__) {
+      el.style.backgroundImage = "none"
       el.style.backgroundColor = bg.__solid__
+    } else if (bg.__image__) {
+      // Non-Frame Ren'Py Image("...", xalign=..., yalign=...): natural pixel size, NEVER stretched to 100% 100%!
+      const resolved = this._resolveAutoImage(bg.__image__, state)
+      const url = resolved ? this._getImgUrl(resolved) : null
+      if (url) {
+        el.style.backgroundImage = `url("${url}")`
+        const dims = this.imgDims.get(String(resolved).toLowerCase())
+        el.style.backgroundSize = dims ? `${dims[0]}px ${dims[1]}px` : "auto"
+        el.style.backgroundRepeat = "no-repeat"
+        const xa = bg.xalign != null ? bg.xalign : bg.xpos != null && bg.xpos <= 1 ? bg.xpos : 0
+        const ya = bg.yalign != null ? bg.yalign : bg.ypos != null && bg.ypos <= 1 ? bg.ypos : 0
+        el.style.backgroundPosition = `${(xa * 100).toFixed(2)}% ${(ya * 100).toFixed(2)}%`
+      } else {
+        el.style.backgroundImage = "none"
+      }
     } else if (bg.__frame__) {
       const resolved = this._resolveAutoImage(bg.__frame__, state)
       const url = resolved ? this._getImgUrl(resolved) : null
@@ -1413,6 +1673,9 @@ export class ScreenUI {
         el.style.backgroundImage = `url("${url}")`
         el.style.backgroundSize = "100% 100%"
         el.style.backgroundRepeat = "no-repeat"
+        el.style.backgroundPosition = "center"
+      } else {
+        el.style.backgroundImage = "none"
       }
     }
   }
@@ -1512,9 +1775,12 @@ export class ScreenUI {
   _interpolate(raw, scope) {
     const s = String(raw ?? "")
     if (!s.includes("[")) return s
-    return s.replace(/\[([a-zA-Z_][a-zA-Z0-9_.]*)(?:![a-z]+)?\]/g, (full, key) => {
-      const val = this._readVar(key, scope)
-      return val !== null && val !== undefined ? String(val) : full
+    return s.replace(/\[([a-zA-Z_][a-zA-Z0-9_.]*)(![a-z]+)?\]/g, (full, key, flags) => {
+      let val = this._readVar(key, scope)
+      if (val === null || val === undefined) return full
+      let str = String(val)
+      if (flags && flags.includes("t")) str = this.engine.localizeUi(str)
+      return str
     })
   }
 
@@ -1533,7 +1799,16 @@ export class ScreenUI {
     const stylePrefix = kw.style_prefix ?? ctx.stylePrefix
     const baseStyleName = kw.style || node.s || kind
 
-    if (kind === "key" || kind === "on") {
+    if (kind === "key") {
+      return
+    }
+    if (kind === "on") {
+      const ev = String(pos[0] || kw.event || "")
+      if (ev === "show" && kw.action && !this._mountedOnShow.has(ctx.screenName)) {
+        this._mountedOnShow.add(ctx.screenName)
+        // Schedule microtask so current render completes cleanly before ShowTransient triggers re-render
+        Promise.resolve().then(() => this._runAction(kw.action))
+      }
       return
     }
 
@@ -1568,7 +1843,7 @@ export class ScreenUI {
     }
 
     if (kind === "add") {
-      const src = pos[0]
+      let src = pos[0]
       if (!src || typeof src === "object") {
         if (src?.__screenshot__) {
           const img = document.createElement("img")
@@ -1591,24 +1866,47 @@ export class ScreenUI {
         }
         return
       }
+      // Interpolate Ren'Py string expressions like `add "[logo!t]"`!
+      src = this._interpolate(src, scope)
       // Skip items already rendered on the WebGL2 backdrop with real shader!
       if (ctx.screenName === "main_menu" && (src === "menu static" || src === "logo_menu_pristine")) return
       if (ctx.screenName === "language_select_menu" && String(src).includes("farback quiet")) return
 
-      // Resolve either direct file path OR compiled Ren'Py `image <name> = ...` (file / ATL / ConditionSwitch)!
+      // Resolve either direct file path OR compiled Ren'Py `image <name> = ...` (file / ATL / Composite / Switch)!
       let resolvedPath = src
+      let atlSpec = null
+      let staticProps = {}
       const uiImgSpec = this.ui.images?.[src] || this.ui.images?.[String(src).toLowerCase()]
       if (uiImgSpec) {
         const pickFromSpec = (sp, d = 0) => {
           if (!sp || d > 5) return null
           if (sp.kind === "file") return sp.path
+          if (sp.kind === "solid") return { __solid__: sp.color || "#000" }
           if (sp.kind === "at" || sp.kind === "scale" || sp.kind === "flip" || sp.kind === "alpha" || sp.kind === "transform") {
+            if (sp.props) Object.assign(staticProps, sp.props)
             return typeof sp.src === "string" ? (this.ui.images?.[sp.src] ? pickFromSpec(this.ui.images[sp.src], d + 1) : sp.src) : null
           }
           if (sp.kind === "atl") {
+            atlSpec = sp
             for (const step of sp.ops || []) {
+              if (step.props) {
+                for (const [pk, pv] of Object.entries(step.props)) {
+                  if (typeof pv === "number" && !(pk in staticProps)) staticProps[pk] = pv
+                }
+              }
               const ch = step.children?.[0]
               if (typeof ch === "string") return this.ui.images?.[ch] ? pickFromSpec(this.ui.images[ch], d + 1) : ch
+            }
+          }
+          if (sp.kind === "composite") {
+            const layers = sp.layers || []
+            for (let i = 1; i < layers.length; i += 2) {
+              const ref = layers[i]
+              if (typeof ref === "string") return this.ui.images?.[ref] ? pickFromSpec(this.ui.images[ref], d + 1) : ref
+              if (ref && typeof ref === "object") {
+                const sub = pickFromSpec(ref, d + 1)
+                if (sub) return sub
+              }
             }
           }
           if (sp.kind === "switch") {
@@ -1624,6 +1922,16 @@ export class ScreenUI {
           return null
         }
         const hit = pickFromSpec(uiImgSpec)
+        if (hit && typeof hit === "object" && hit.__solid__) {
+          const div = document.createElement("div")
+          div.style.position = "absolute"
+          div.style.inset = "0"
+          div.style.backgroundColor = hit.__solid__
+          div.style.pointerEvents = "none"
+          if (kw.alpha != null) div.style.opacity = String(kw.alpha)
+          parentEl.appendChild(div)
+          return
+        }
         if (hit) resolvedPath = hit
       }
       const url = this._getImgUrl(resolvedPath)
@@ -1633,17 +1941,61 @@ export class ScreenUI {
       img.draggable = false
       img.style.pointerEvents = "none"
       img.style.display = "block"
+      const mergedKw = Object.assign({}, staticProps, kw)
       const dims = this.imgDims.get(String(resolvedPath).toLowerCase())
-      const addZoom = Number(kw.zoom ?? 1)
-      const addXz = Number(kw.xzoom ?? 1) * addZoom
-      const addYz = Number(kw.yzoom ?? 1) * addZoom
-      if (dims && !kw.xsize && !kw.xysize) {
+      const addZoom = Number(mergedKw.zoom ?? 1)
+      const addXz = Number(mergedKw.xzoom ?? 1) * addZoom
+      const addYz = Number(mergedKw.yzoom ?? 1) * addZoom
+      if (dims && !mergedKw.xsize && !mergedKw.xysize) {
         img.style.width = Math.round(dims[0] * Math.abs(addXz)) + "px"
         img.style.height = Math.round(dims[1] * Math.abs(addYz)) + "px"
       }
-      if (kw.alpha != null) img.style.opacity = String(Math.max(0, Math.min(1, Number(kw.alpha))))
-      this._applyPlacement(img, kw, ctx.layout)
+      if (mergedKw.alpha != null) img.style.opacity = String(Math.max(0, Math.min(1, Number(mergedKw.alpha))))
+      this._applyPlacement(img, mergedKw, ctx.layout)
       parentEl.appendChild(img)
+
+      // Register live ATL animation (and `on show` fade-in/out like Roadwarden titlescreen07) for screen `add` elements!
+      if (atlSpec && Array.isArray(atlSpec.ops)) {
+        for (const st of atlSpec.ops) {
+          if (st.op === "on" && st.handlers) {
+            const showOps = st.handlers.show || st.handlers["('show',)"] || null
+            if (Array.isArray(showOps)) {
+              let targetAlpha = null
+              let durSec = 0.5
+              for (const sop of showOps) {
+                if (typeof sop.dur === "number" && sop.dur > 0) durSec = sop.dur
+                if (sop.props && typeof sop.props.alpha === "number") targetAlpha = sop.props.alpha
+              }
+              if (targetAlpha !== null) {
+                img.style.transition = `opacity ${Math.min(durSec, 1.5)}s ease`
+                requestAnimationFrame(() => { if (img.isConnected) img.style.opacity = String(targetAlpha) })
+              }
+            }
+          }
+        }
+      }
+      if (atlSpec && Array.isArray(atlSpec.ops) && atlSpec.ops.length > 1) {
+        const frames = []
+        let repeats = false
+        let hasMotion = false
+        for (const st of atlSpec.ops) {
+          if (st.op === "repeat") { repeats = true; continue }
+          if (st.op !== "step") continue
+          const ch = st.children?.[0]
+          const dur = typeof st.dur === "number" && st.dur > 0 ? st.dur * 1000 : typeof ch === "number" && ch > 0 ? ch * 1000 : 0
+          if (st.props && (st.props.xpos != null || st.props.ypos != null || st.props.alpha != null)) hasMotion = true
+          if (typeof ch === "string") {
+            const pUrl = this._getImgUrl(ch, () => {})
+            frames.push({ path: ch, url: pUrl, dur: dur || 180, props: st.props || null })
+          } else if (dur > 0) {
+            if (frames.length && !st.props) frames[frames.length - 1].dur = dur
+            else frames.push({ path: frames[frames.length - 1]?.path || resolvedPath, url: null, dur, props: st.props || null })
+          }
+        }
+        if (frames.length > 1 || hasMotion) {
+          this._screenAnims.push({ el: img, frames, repeats, startMs: performance.now(), curIdx: 0 })
+        }
+      }
       return
     }
 
@@ -1661,6 +2013,10 @@ export class ScreenUI {
         el.style.alignItems = "flex-start"
         if (st.spacing != null) el.style.gap = st.spacing + "px"
         if (ctx.layout === "frame") { el.style.width = "100%"; el.style.height = "100%" }
+        else if ((ctx.layout === "screen" || ctx.layout === "fixed") && st.xsize == null && !st.xfill) {
+          el.style.width = "max-content"
+          el.style.maxWidth = this.vW + "px"
+        }
       } else if (kind === "hbox") {
         el.style.display = "flex"
         el.style.flexDirection = "row"
@@ -1668,6 +2024,10 @@ export class ScreenUI {
         if (st.spacing != null) el.style.gap = st.spacing + "px"
         if (kw.box_wrap) el.style.flexWrap = "wrap"
         if (ctx.layout === "frame") { el.style.width = "100%"; el.style.height = "100%" }
+        else if ((ctx.layout === "screen" || ctx.layout === "fixed") && st.xsize == null && !st.xfill) {
+          el.style.width = "max-content"
+          el.style.maxWidth = this.vW + "px"
+        }
       } else if (kind === "grid") {
         el.style.display = "grid"
         const cols = Number(pos[0]) || 1
@@ -1892,7 +2252,12 @@ export class ScreenUI {
       if (ctx.inButton && st.idle_color) el.style.color = st.idle_color
       this._applyPlacement(el, st, ctx.layout)
       const textVal = kw.substitute === false ? String(raw) : this._interpolate(raw, scope)
-      renderRichText(el, textVal, { resolveFont: (f) => this._fontFamilyFor(f), resolveStyle: (sn) => this._resolveStyle(sn) })
+      const richOpts = { resolveFont: (f) => this._fontFamilyFor(f), resolveStyle: (sn) => this._resolveStyle(sn) }
+      if (ctx.screenName === "say" && kw.id === "what" && ctx.sayState && this.engine.current?.type === "say") {
+        this._startTypewriter(el, textVal, ctx.sayState.pc, richOpts)
+      } else {
+        renderRichText(el, textVal, richOpts)
+      }
       parentEl.appendChild(el)
       return
     }
@@ -1923,7 +2288,7 @@ export class ScreenUI {
       const txtSt = this._resolveStyle(txtStyleName, kw.text_style || kw.style ? null : stylePrefix, txtExtra)
 
       this._applyPlacement(btn, btnSt, ctx.layout)
-      if (ctx.layout === "vbox" || ctx.layout === "viewport") btn.style.maxWidth = "100%"
+      if ((ctx.layout === "vbox" || ctx.layout === "viewport") && btnSt.xmaximum == null) btn.style.maxWidth = "100%"
       this._applyTextStyle(btn, txtSt)
       if (txtSt.xalign != null) {
         btn.style.textAlign = txtSt.xalign >= 0.9 ? "right" : txtSt.xalign >= 0.4 ? "center" : "left"
@@ -1937,6 +2302,14 @@ export class ScreenUI {
         ? txtSt.selected_hover_color || txtSt.hover_color || "#a84232"
         : txtSt.hover_color || "#a84232"
       btn.style.color = idleColor
+
+      const idleBg = selected
+        ? (btnSt.selected_idle_background ?? btnSt.background ?? null)
+        : (btnSt.idle_background ?? btnSt.background ?? null)
+      const hoverBg = selected
+        ? (btnSt.selected_hover_background ?? btnSt.hover_background ?? idleBg)
+        : (btnSt.hover_background ?? idleBg)
+      this._applyBackground(btn, idleBg, selected ? "selected_idle" : "idle")
 
       const labelStr = kw.substitute === false ? String(raw ?? "") : this._interpolate(raw, scope)
       const fgSpec = btnSt.foreground
@@ -1961,27 +2334,36 @@ export class ScreenUI {
         btn.appendChild(sp)
         btn.addEventListener("pointerenter", () => {
           btn.style.color = hoverColor
+          this._applyBackground(btn, hoverBg, selected ? "selected_hover" : "hover")
           const uh = fgHoverPath ? this._getImgUrl(fgHoverPath) : null
           if (uh) { fgImg.src = uh; fgImg.style.visibility = "" }
+          if (kw.hovered) this._runAction(kw.hovered)
         })
         btn.addEventListener("pointerleave", () => {
           btn.style.color = idleColor
+          this._applyBackground(btn, idleBg, selected ? "selected_idle" : "idle")
           const ui = fgIdlePath ? this._getImgUrl(fgIdlePath) : null
           if (ui) { fgImg.src = ui; fgImg.style.visibility = "" }
+          if (kw.unhovered) this._runAction(kw.unhovered)
         })
       } else {
         renderRichText(btn, labelStr, { resolveFont: (f) => this._fontFamilyFor(f), resolveStyle: (sn) => this._resolveStyle(sn) })
         btn.addEventListener("pointerenter", () => {
           btn.style.color = hoverColor
+          this._applyBackground(btn, hoverBg, selected ? "selected_hover" : "hover")
+          if (kw.hovered) this._runAction(kw.hovered)
         })
         btn.addEventListener("pointerleave", () => {
           btn.style.color = idleColor
+          this._applyBackground(btn, idleBg, selected ? "selected_idle" : "idle")
+          if (kw.unhovered) this._runAction(kw.unhovered)
         })
       }
       btn.addEventListener("click", (e) => {
         e.stopPropagation()
         this._runAction(kw.action)
       })
+      if (kw.at) this._applyWidgetAtTransform(btn, kw.at)
       parentEl.appendChild(btn)
       return
     }
@@ -2040,13 +2422,20 @@ export class ScreenUI {
       const idleUrl = idlePath ? this._getImgUrl(idlePath) : null
       const hoverUrl = hoverPath ? this._getImgUrl(hoverPath, () => {}) : null
       applyStateImg(idlePath, idleUrl)
-      btn.addEventListener("pointerenter", () => applyStateImg(hoverPath, hoverUrl))
-      btn.addEventListener("pointerleave", () => applyStateImg(idlePath, idleUrl))
+      btn.addEventListener("pointerenter", () => {
+        applyStateImg(hoverPath, hoverUrl)
+        if (kw.hovered) this._runAction(kw.hovered)
+      })
+      btn.addEventListener("pointerleave", () => {
+        applyStateImg(idlePath, idleUrl)
+        if (kw.unhovered) this._runAction(kw.unhovered)
+      })
       btn.addEventListener("click", (e) => {
         e.stopPropagation()
         this._runAction(kw.action)
       })
       this._applyPlacement(btn, kw, ctx.layout)
+      if (kw.at) this._applyWidgetAtTransform(btn, kw.at)
       btn.appendChild(img)
       parentEl.appendChild(btn)
       return
@@ -2061,13 +2450,23 @@ export class ScreenUI {
       btn.style.pointerEvents = "auto"
       const st = this._resolveStyle(kw.style || "button", kw.style ? null : stylePrefix, kw)
       this._applyPlacement(btn, st, ctx.layout)
-      this._applyBackground(btn, st.background, "idle")
-      btn.addEventListener("pointerenter", () => this._applyBackground(btn, st.background, "hover"))
-      btn.addEventListener("pointerleave", () => this._applyBackground(btn, st.background, "idle"))
+      const selected = this._isActionSelected(kw.action)
+      const idleBg = selected ? (st.selected_idle_background ?? st.background ?? null) : (st.idle_background ?? st.background ?? null)
+      const hoverBg = selected ? (st.selected_hover_background ?? st.hover_background ?? idleBg) : (st.hover_background ?? idleBg)
+      this._applyBackground(btn, idleBg, selected ? "selected_idle" : "idle")
+      btn.addEventListener("pointerenter", () => {
+        this._applyBackground(btn, hoverBg, selected ? "selected_hover" : "hover")
+        if (kw.hovered) this._runAction(kw.hovered)
+      })
+      btn.addEventListener("pointerleave", () => {
+        this._applyBackground(btn, idleBg, selected ? "selected_idle" : "idle")
+        if (kw.unhovered) this._runAction(kw.unhovered)
+      })
       btn.addEventListener("click", (e) => {
         e.stopPropagation()
         this._runAction(kw.action)
       })
+      if (kw.at) this._applyWidgetAtTransform(btn, kw.at)
       this._renderNodes(node.c, btn, scope, Object.assign({}, ctx, { stylePrefix, layout: "vbox", inButton: true }))
       parentEl.appendChild(btn)
       return
@@ -2470,6 +2869,11 @@ export class ScreenUI {
   render() {
     this._renderSeenTimers = new Set()
     this._pendingRasterPasses = []
+    this._screenAnims = []
+    if (this._screenAnimRaf) {
+      cancelAnimationFrame(this._screenAnimRaf)
+      this._screenAnimRaf = 0
+    }
     this.lastScreenIRs.clear()
     this.root.textContent = ""
     const topMenu = this.menuStack[this.menuStack.length - 1] || null
@@ -2480,13 +2884,18 @@ export class ScreenUI {
       const cur = this.engine.current
       const sayToDraw = cur?.type === "say" ? cur : cur?.type === "menu" ? this.engine.lastSay : null
 
-      // 1. Always render `screen say` during dialogue AND underneath `screen choice` (exact Ren'Py semantics!)
+      // 1. Render `screen nvl` (NVL mode like Roadwarden) OR `screen say` during dialogue AND under `screen choice`!
       if (sayToDraw) {
-        const who = sayToDraw.hideWho || !sayToDraw.who ? null : this.engine.localizeWho(sayToDraw.who)
-        const what = (sayToDraw.parts || [{ pc: sayToDraw.pc, rawWhat: sayToDraw.rawWhat }])
-          .map((p) => this.engine.localizeSayRaw(p.pc, p.rawWhat))
-          .join(" ")
-        this._mountScreen("say", { who, what }, { sayState: sayToDraw })
+        if (sayToDraw.kind === "nvl" && this.ui.screens?.nvl) {
+          this._mountScreen("nvl", { dialogue: this.engine.nvlList || [] }, { sayState: sayToDraw })
+        } else {
+          const who = sayToDraw.hideWho || !sayToDraw.who ? null : this.engine.localizeWho(sayToDraw.who)
+          const body = (sayToDraw.parts || [{ pc: sayToDraw.pc, rawWhat: sayToDraw.rawWhat }])
+            .map((p) => this.engine.localizeSayRaw(p.pc, p.rawWhat))
+            .join(" ")
+          const what = (sayToDraw.whatPrefix || "") + body + (sayToDraw.whatSuffix || "")
+          this._mountScreen("say", { who, what }, { sayState: sayToDraw })
+        }
       }
 
       // 2. Render `screen choice` on top of `screen say` when at a menu!
@@ -2545,6 +2954,61 @@ export class ScreenUI {
     this._syncCursor()
     if (this.engine.stage?.setOverlayRasterPasses) {
       this.engine.stage.setOverlayRasterPasses(this._pendingRasterPasses || [])
+    }
+
+    // 4b. Mount any ShowTransient screens (e.g. Tiny Bunny's "ЯЗЫК" label & hover tooltips!)
+    for (const [tname, tscope] of this.transientScreens.entries()) {
+      if (this.ui.screens?.[tname]) {
+        this._mountScreen(tname, tscope || {})
+      }
+    }
+
+    // 4c. Start lightweight live ATL animation loop for animated screen `add` elements
+    if (this._screenAnims.length > 0) {
+      const stepAnims = (now) => {
+        let alive = false
+        for (const a of this._screenAnims) {
+          if (!a.el.isConnected) continue
+          alive = true
+          const total = a.frames.reduce((s, f) => s + (f.dur || 180), 0)
+          if (total <= 0) continue
+          const elapsed = now - a.startMs
+          let t = a.repeats ? elapsed % total : Math.min(elapsed, total - 1)
+          let idx = 0
+          for (let i = 0; i < a.frames.length; i++) {
+            const d = a.frames[i].dur || 180
+            if (t < d) {
+              idx = i
+              // Interpolate linear xpos/ypos/alpha between prev frame and current frame when props exist
+              const curF = a.frames[i]
+              const prevF = i > 0 ? a.frames[i - 1] : null
+              if (curF.props && prevF?.props && d > 20) {
+                const frac = Math.max(0, Math.min(1, t / d))
+                if (typeof curF.props.xpos === "number" && typeof prevF.props.xpos === "number") {
+                  a.el.style.left = (prevF.props.xpos + (curF.props.xpos - prevF.props.xpos) * frac).toFixed(1) + "px"
+                }
+                if (typeof curF.props.ypos === "number" && typeof prevF.props.ypos === "number") {
+                  a.el.style.top = (prevF.props.ypos + (curF.props.ypos - prevF.props.ypos) * frac).toFixed(1) + "px"
+                }
+                if (typeof curF.props.alpha === "number" && typeof prevF.props.alpha === "number") {
+                  a.el.style.opacity = (prevF.props.alpha + (curF.props.alpha - prevF.props.alpha) * frac).toFixed(3)
+                }
+              }
+              break
+            }
+            t -= d
+          }
+          if (idx !== a.curIdx) {
+            a.curIdx = idx
+            const f = a.frames[idx]
+            const u = f.url || (f.path ? this._getImgUrl(f.path, () => {}) : null)
+            if (u && a.el.src !== u) a.el.src = u
+          }
+        }
+        if (alive) this._screenAnimRaf = requestAnimationFrame(stepAnims)
+        else this._screenAnimRaf = 0
+      }
+      this._screenAnimRaf = requestAnimationFrame(stepAnims)
     }
 
     // 5. Render native `screen confirm` modal when open

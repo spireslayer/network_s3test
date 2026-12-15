@@ -24,6 +24,7 @@ export class VersionedObjectGraph {
     this._redoStack = []      // stack of { meta, ops } for rollforward
     this._nextCpId = 1
     this._recording = true
+    this.version = 1
   }
 
   // ---- Heap Allocation with Preserved obj_id Identity & Revertable Flag ----
@@ -147,6 +148,7 @@ export class VersionedObjectGraph {
 
   writeVar(name, val) {
     if (name === "__proto__" || name === "constructor") throw new Error("Reserved identifier")
+    this.version++
     if (name.startsWith("persistent.")) {
       // Trap 5: persistent NEVER rolls back!
       this.persistent[name.slice(11)] = val
@@ -330,6 +332,7 @@ export class VersionedObjectGraph {
       this._redoStack.push({ meta: cp.meta, ops: undone })
       lastMeta = cp.meta
     }
+    if (lastMeta !== null) this.version++
     return lastMeta
   }
 
@@ -349,6 +352,7 @@ export class VersionedObjectGraph {
       }
       lastMeta = frame.meta
     }
+    if (lastMeta !== null) this.version++
     return lastMeta
   }
 
@@ -493,6 +497,7 @@ export class VersionedObjectGraph {
   // Exact Ren'Py New Game reset: clears store & mutation log, re-applies defaultSpecs,
   // while keeping initVars, persistent, and preferences untouched!
   resetForNewGame() {
+    this.version++
     const prevRec = this._recording
     this._recording = false
     try {

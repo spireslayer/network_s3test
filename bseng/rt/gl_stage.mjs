@@ -141,6 +141,12 @@ precision highp float;
 in vec2 v_tex_coord;
 out vec4 outColor;
 ${decls.join("\n")}
+float _bs_sstep(float a, float b, float x) { return abs(b - a) < 1e-5 ? step(a, x) : smoothstep(a, b, x); }
+vec2 _bs_sstep(float a, float b, vec2 x) { return abs(b - a) < 1e-5 ? step(a, x) : smoothstep(a, b, x); }
+vec3 _bs_sstep(float a, float b, vec3 x) { return abs(b - a) < 1e-5 ? step(a, x) : smoothstep(a, b, x); }
+vec4 _bs_sstep(float a, float b, vec4 x) { return abs(b - a) < 1e-5 ? step(a, x) : smoothstep(a, b, x); }
+vec2 _bs_sstep(vec2 a, vec2 b, vec2 x) { return mix(smoothstep(a, b, x), step(a, x), step(abs(b - a), vec2(1e-5))); }
+#define smoothstep _bs_sstep
 ${spec.fragment_functions || ""}
 void main() {
   outColor = texture(tex0, v_tex_coord);
@@ -568,7 +574,8 @@ export class GLStage {
     gl.uniform2f(u.flip, flipX, flipY)
     gl.uniform1f(u.alpha, alpha)
     if (u.time !== null) gl.uniform1f(u.time, time)
-    if (u.viewport !== null) gl.uniform4f(u.viewport, 0, 0, rect[2], rect[3])
+    // In Ren'Py GL2, u_viewport is the full drawable viewport [0, 0, W, H], keeping static grain uniform across layers!
+    if (u.viewport !== null) gl.uniform4f(u.viewport, 0, 0, this.W, this.H)
     for (const [uname, [gltype, loc]] of sh.customUniforms) {
       const val = uniforms[uname]
       if (gltype === "float") gl.uniform1f(loc, typeof val === "number" ? val : uname === "u_frame" ? 4.0 : 0.0)
@@ -737,16 +744,24 @@ export class GLStage {
 
       const dw = (item.explicitSize ? item.explicitSize[0] : baseW) * Math.abs(xzoom)
       const dh = (item.explicitSize ? item.explicitSize[1] : baseH) * Math.abs(yzoom)
+      const hasXalign = p.xalign != null || Array.isArray(p.align)
+      const hasYalign = p.yalign != null || Array.isArray(p.align)
       const xalign = p.xalign != null ? p.xalign : Array.isArray(p.align) ? p.align[0] : 0.5
       const yalign = p.yalign != null ? p.yalign : Array.isArray(p.align) ? p.align[1] : 1.0
       const compW = item.compositeBox ? item.compositeBox[0] * Math.abs(xzoom) : dw
       const compH = item.compositeBox ? item.compositeBox[1] * Math.abs(yzoom) : dh
       const xpos = p.xpos != null ? posPx(p.xpos, this.W) : xalign * this.W
       const ypos = p.ypos != null ? posPx(p.ypos, this.H) : yalign * this.H
-      const xanchor = p.xanchor != null ? anchorPx(p.xanchor, compW) : xalign * compW
-      const yanchor = p.yanchor != null ? anchorPx(p.yanchor, compH) : yalign * compH
-      const subOx = item.compositeOffset ? item.compositeOffset[0] * Math.abs(xzoom) : 0
-      const subOy = item.compositeOffset ? item.compositeOffset[1] * Math.abs(yzoom) : 0
+      // Exact Ren'Py ATL Transform anchor semantics: explicit xpos/ypos in an ATL transform
+      // defaults its anchor to 0.0 (top-left) unless xanchor/yanchor/align or Position() is used!
+      const defXanchor = p.xpos != null && !hasXalign && !p._fromPosition ? 0 : xalign * compW
+      const defYanchor = p.ypos != null && !hasYalign && !p._fromPosition ? 0 : yalign * compH
+      const xanchor = p.xanchor != null ? anchorPx(p.xanchor, compW) : defXanchor
+      const yanchor = p.yanchor != null ? anchorPx(p.yanchor, compH) : defYanchor
+      let subOx = item.compositeOffset ? item.compositeOffset[0] * Math.abs(xzoom) : 0
+      let subOy = item.compositeOffset ? item.compositeOffset[1] * Math.abs(yzoom) : 0
+      if (item.compositeBox && xzoom < 0) subOx = compW - subOx - dw
+      if (item.compositeBox && yzoom < 0) subOy = compH - subOy - dh
       const x = xpos - xanchor + subOx + (p.xoffset || 0) + pxOff
       const y = ypos - yanchor + subOy + (p.yoffset || 0) + pyOff
 
