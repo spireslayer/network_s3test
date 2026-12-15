@@ -7,7 +7,7 @@ import {
   hfCompileWasmGz,
 } from "../../lib/hf-transport.js?v=stp4";
 
-const CACHE_NAME = "stp-sota-r3-hf";
+const CACHE_NAME = "stp-sota-r5-hf";
 const params = new URLSearchParams(location.search);
 const flavor = params.get("audio") === "flac" ? "flac" : "opus";
 const origin = parent.location.origin;
@@ -149,10 +149,15 @@ async function fetchAssetDirectFromHf(path) {
 
 window.playTakeLoadedImages = () => loadedImages.length ? JSON.stringify(loadedImages.splice(0)) : "";
 window.playAssetStatus = path =>
-  (typeof FS !== "undefined" && FS.analyzePath("/game/" + path).exists) ? "ready"
+  window.__bsHasBlob?.(path) ? "ready"
+    : (typeof FS !== "undefined" && FS.analyzePath("/game/" + path).exists) ? "ready"
     : pending.has(path) ? "loading" : failed.has(path) ? "error" : "missing";
 
+// STP has its own native playPrefetch; let bs-wasm-bridge pre-decode prefetched blobs without extra remote fetches
+window.__bsAllowRemotePrefetch = false;
+
 window.playEnsure = (path, kind = "image", urgent = true) => {
+  if (kind === "image" && window.__bsHasBlob?.(path)) return;
   if (typeof FS !== "undefined" && FS.analyzePath("/game/" + path).exists) return;
   const cached = removePrefetch(path);
   if (cached) { installAsset(path, kind, cached); return; }
@@ -233,6 +238,11 @@ function savePrefetch(path, bytes) {
 }
 
 function installAsset(path, kind, bytes) {
+  if (kind === "image" && !path.toLowerCase().endsWith(".svg") && typeof window.__bsPutBlob === "function") {
+    window.__bsPutBlob(path, bytes);
+    loadedImages.push(path);
+    return;
+  }
   const target = "/game/" + path;
   FS.mkdirTree(target.slice(0, target.lastIndexOf("/")));
   FS.writeFile(target, bytes, { canOwn: true });
@@ -242,7 +252,11 @@ function installAsset(path, kind, bytes) {
 function receiveAsset(job, bytes, started) {
   const { path, kind } = job;
   if (!job.install) {
-    savePrefetch(path, bytes);
+    if (/\.(png|webp|jpg|jpeg)$/i.test(path) && typeof window.__bsPutBlob === "function") {
+      window.__bsPutBlob(path, bytes);
+    } else {
+      savePrefetch(path, bytes);
+    }
     if (window.playAssetProfiling) {
       window.playEvent("prefetch-asset", { path, bytes: bytes.length, queuedMs: Math.round(started - job.queued), ms: Math.round(performance.now() - started) });
     }
@@ -327,7 +341,7 @@ window.playSceneAssets = paths => { for (const path of paths) window.playEnsure(
 window.playPrefetch = (files, reason, prioritize = false) => {
   const jobs = [];
   for (const path of files) {
-    if (prefetched.has(path) || (typeof FS !== "undefined" && FS.analyzePath("/game/" + path).exists)) continue;
+    if (prefetched.has(path) || window.__bsHasBlob?.(path) || (typeof FS !== "undefined" && FS.analyzePath("/game/" + path).exists)) continue;
     const pendingJob = pending.get(path);
     if (pendingJob) {
       if (prioritize && pendingJob.priority !== REQUIRED) {

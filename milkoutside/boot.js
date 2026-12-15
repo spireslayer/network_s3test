@@ -7,8 +7,8 @@ import {
   hfCompileWasmGz,
 } from "../lib/hf-transport.js";
 
-const BUILD = "milkout-sota-r3";
-const CACHE_NAME = "milkout-sota-r3-edge";
+const BUILD = "milkout-sota-r4";
+const CACHE_NAME = "milkout-sota-r4-edge";
 const params = new URLSearchParams(location.search);
 const USE_HF_BOOT = Boolean(params.get("hf")) || params.get("boot") === "hf";
 const HF_BASE = params.get("hf")
@@ -343,6 +343,8 @@ function buildSnapshot() {
       requests: diagnostics.netReqs,
       bytesMB: +(diagnostics.netBytes / 1048576).toFixed(2),
     },
+    bsBridge: window.__bsBridgeStats || null,
+    quickResume: window.__bsQrStats || null,
     labels: diagnostics.labels.slice(-40),
     recentDownloads: diagnostics.downloads.slice(-30),
     errors: diagnostics.errors.slice(-24),
@@ -360,6 +362,8 @@ function renderDiag() {
     `GPU:    ${s.memory.gpuTrackedMB} MiB (peak ${s.memory.gpuPeakMB})`,
     `Audio:  PCM ${s.memory.audioPcmMB} MiB (peak ${s.memory.audioPcmPeakMB}) · streams ${s.memory.audioStreams}`,
     `Saves:  ${s.saves} · JS ${s.memory.jsUsedMB} MiB`,
+    s.bsBridge ? `Direct: ${s.bsBridge.directUploads} GPU (saved ${(s.bsBridge.wasmBytesAvoided/1048576).toFixed(1)} MiB) · pack ${s.bsBridge.packHits} · pf ${s.bsBridge.prefetchHits}` : "",
+    s.quickResume ? `QRes:   saves ${s.quickResume.saves} · restored ${s.quickResume.restored}` : "",
     `Net:    ${s.network.requests} req · ${s.network.bytesMB} MiB · errors ${s.errors.length}`,
     diagnostics.notice,
   ].filter(Boolean).join("\n");
@@ -403,13 +407,13 @@ const hfUrl = name => new URL(name, HF_BASE).href;
 const bootAssetUrl = name => {
   if (USE_HF_BOOT) return hfUrl(name);
   if (name === "renpy.wasm.gz" || name === "renpy.data.gz") {
-    return new URL("engine/" + name + "?v=r3", rootScope).href;
+    return new URL("engine/" + name + "?v=r4", rootScope).href;
   }
   if (name === "start.zip.gz" || name === "index.json.gz") {
-    return new URL("boot/" + name + "?v=r3", scope).href;
+    return new URL("boot/" + name + "?v=r4", scope).href;
   }
   if (name === "media/art.bin") {
-    return new URL("boot/art.bin?v=r3", scope).href;
+    return new URL("boot/art.bin?v=r4", scope).href;
   }
   return hfUrl(name);
 };
@@ -570,28 +574,36 @@ async function startBackgroundArtUnpack() {
         cache.put(cacheKey, new Response(buf, { headers: { "Content-Type": "application/octet-stream" } })).catch(() => {});
       }
     }
-    while (typeof FS === "undefined") {
-      await new Promise(r => setTimeout(r, 30));
-    }
-    const createdDirs = new Set();
-    let count = 0;
+    const entries = [];
     for (const [rel, entry] of Object.entries(idx.files)) {
       if (entry[0] !== "media/art.bin") continue;
-      const full = "/game/" + rel;
-      if (FS.analyzePath(full).exists) { count++; continue; }
-      const dir = full.slice(0, full.lastIndexOf("/"));
-      if (!createdDirs.has(dir)) {
-        FS.mkdirTree(dir);
-        createdDirs.add(dir);
-      }
-      const slice = buf.slice(entry[1], entry[1] + entry[2]);
-      FS.writeFile(full, slice, { canOwn: true });
-      count++;
+      entries.push([rel, entry[1], entry[2]]);
     }
     const byteLen = buf.byteLength;
-    buf = null; // allow immediate GC of temporary bulk buffer
+    let count = 0;
+    if (typeof window.__bsRegisterPack === "function") {
+      // Zero-MEMFS-copy pack backing: keeps 1 single JS Uint8Array, 0 FS.writeFile calls!
+      count = window.__bsRegisterPack(buf, entries);
+    } else {
+      while (typeof FS === "undefined") {
+        await new Promise(r => setTimeout(r, 30));
+      }
+      const createdDirs = new Set();
+      for (const [rel, off, len] of entries) {
+        const full = "/game/" + rel;
+        if (FS.analyzePath(full).exists) { count++; continue; }
+        const dir = full.slice(0, full.lastIndexOf("/"));
+        if (!createdDirs.has(dir)) {
+          FS.mkdirTree(dir);
+          createdDirs.add(dir);
+        }
+        FS.writeFile(full, buf.slice(off, off + len), { canOwn: true });
+        count++;
+      }
+      buf = null;
+    }
     const ms = Math.round(performance.now() - t0);
-    diagnostics.artPack = `ready (${count} files, ${ms}ms${fromCache ? ", cache" : ""})`;
+    diagnostics.artPack = `ready (${count} zero-copy, ${ms}ms${fromCache ? ", cache" : ""})`;
     diagnostics.downloads.push(["media/art.bin", 200, ms, byteLen, fromCache ? "cache" : "bulk"]);
     mark("art_ready");
   } catch (err) {
@@ -619,6 +631,7 @@ function installDelivery() {
 
   window.tinyVideoURL = path => hfUrl(path);
   window.tinyAssetStatus = path => {
+    if (window.__bsHasBlob?.(path)) return "ready";
     if (typeof FS !== "undefined" && FS.analyzePath(fsPath(path)).exists) return "ready";
     const job = files.get(path);
     return job ? (job.error ? "error" : "loading") : "missing";
@@ -668,6 +681,10 @@ function installDelivery() {
         } else {
           data = await fetchRangeCached(job.path);
         }
+        if (job.kind === "image" && !job.path.toLowerCase().endsWith(".svg") && typeof window.__bsPutBlob === "function") {
+          window.__bsPutBlob(job.path, data);
+          return;
+        }
         const file = fsPath(job.path);
         FS.mkdirTree(file.slice(0, file.lastIndexOf("/")));
         FS.writeFile(file, data, { canOwn: true });
@@ -697,7 +714,9 @@ function installDelivery() {
     }
   }
 
+  window.__bsFetchImageBlob = path => fetchRangeCached(path);
   window.tinyEnsure = (path, kind, urgent) => {
+    if (kind === "image" && window.__bsHasBlob?.(path)) return;
     if (typeof FS !== "undefined" && FS.analyzePath(fsPath(path)).exists) return;
     let job = files.get(path);
     if (!job) {

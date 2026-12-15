@@ -1,4 +1,4 @@
-import "./startup.js?v=stp4";
+import "./startup.js?v=stp5";
 import { diagnostics } from "./telemetry.js?v=stp4";
 import { prepareIntro, playIntro, stopIntroArt, syncIntroBoil } from "./intro.js";
 
@@ -209,6 +209,12 @@ addEventListener("message", e => {
     }
     syncMenuMedia();
   }
+  if (kind === "quick-resume") {
+    done = true;
+    menu.hidden = true;
+    stopMenuMedia();
+    showEngine();
+  }
   if (["present", "handoff", "loaded", "menu", "voice"].includes(kind)) {
     if (done && (!replayRequested || kind === "handoff")) requestAnimationFrame(showEngine);
   }
@@ -285,7 +291,7 @@ async function boot() {
     diag.event("fatal", { message, stage: "engine-timeout" });
     failedBoot(message);
   }, 45000);
-  const qs = new URLSearchParams({ audio: flavor, v: "stp4" });
+  const qs = new URLSearchParams({ audio: flavor, v: "stp5" });
   if (query.has("mobile-art")) qs.set("mobile-art", "1");
   if (nosnap) qs.set("nosnap", "1");
   if (query.has("hf")) qs.set("hf", query.get("hf"));

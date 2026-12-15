@@ -1,7 +1,12 @@
 import { hfFetch, brotliDecompressStream } from "../lib/hf-transport.js?v=stp4";
 
-// Keep the original media and snapshot cache. Never fetch a snapshot for a cold visit.
-const cacheName = "stp-sota-r3-hf";
+// Upgraded R5 cache (DirectGPU + Zero-MEMFS + QuickResume + AOT Prefetch). Evict stale R3 caches.
+const cacheName = "stp-sota-r5-hf";
+caches.keys?.().then(keys => {
+  for (const k of keys) {
+    if (k.startsWith("stp-sota-") && k !== cacheName) caches.delete(k).catch(() => {});
+  }
+}).catch(() => {});
 const params = new URLSearchParams(location.search);
 const base = window.playConfig.hfBase;
 const local = new URL("./engine/r4/", location.href);
@@ -20,32 +25,20 @@ function snapshotClass() {
 
 async function cachedSnapshot() {
   const cls = snapshotClass();
-  if (!cls || params.has("nosnap") || params.has("boot")) return null;
-  if (params.has("snapshot")) return cls;
-  // R3 snapshots were captured in English. A restored localized save can switch
-  // back to English on Continue, even when the initial language event is correct.
-  try { if (localStorage.getItem("stp-language")) return null; }
-  catch { return null; }
-  const cache = await cacheP;
-  if (!cache) return null;
-  const files = ["renpy.wasm.gz", ...["mem","fs","json"].map(ext => "snap-" + cls + "." + ext + ".gz")];
-  const found = await bounded(Promise.all(files.map(async name => {
-    const hit = await cache.match(new URL("engine/" + name, base));
-    if (hit) hit.body?.cancel().catch(() => {});
-    return !!hit;
-  })));
-  return found?.every(Boolean) ? cls : null;
+  // Require explicit ?snapshot opt-in so legacy R3 snapshots never shadow upgraded R5 runtime.br!
+  if (!cls || !params.has("snapshot") || params.has("nosnap") || params.has("boot")) return null;
+  return cls;
 }
 
 async function readFile(name, priority = "high") {
   const wasm = name.endsWith(".wasm.br");
   const entry = log.files[name] = { start: now() };
-  const key = new URL(name + "?decoded=4.1", remote).href;
+  const key = new URL(name + "?decoded=5.0", remote).href;
   const cache = await cacheP;
   const decode = async r => {
     if (wasm) return WebAssembly.compileStreaming ? WebAssembly.compileStreaming(r) : WebAssembly.compile(await r.arrayBuffer());
     const bytes = new Uint8Array(await r.arrayBuffer());
-    const expected = { "renpy.data.br": 5989916, "runtime.br": 4316857, "game.br": 6322074, "east.br": 3177240 };
+    const expected = { "renpy.data.br": 5989916, "runtime.br": 4478735, "game.br": 6322074, "east.br": 3177240 };
     if (bytes.length !== expected[name]) throw Error("Unexpected size for " + name);
     return bytes;
   };

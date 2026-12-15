@@ -8,11 +8,18 @@ import {
   hfCompileWasmGz,
 } from "../lib/hf-transport.js";
 
-const BUILD = "tb-sota-r4";
-const CACHE_NAME = "tb-sota-r3-hf";
+const BUILD = "tb-sota-r5";
+const CACHE_NAME = "tb-sota-r5-hf";
 const HF_BASE = getHfBase("tinybunny/");
 const scope = new URL("./", location.href);
 const params = new URLSearchParams(location.search);
+
+// Evict stale r3 caches so browser doesn't hold outdated start.zip.gz
+caches.keys?.().then(keys => {
+  for (const k of keys) {
+    if (k.startsWith("tb-sota-") && k !== CACHE_NAME) caches.delete(k).catch(() => {});
+  }
+}).catch(() => {});
 
 const stageEl = document.querySelector("#stage");
 const rotateOverlay = document.querySelector("#rotate-overlay");
@@ -255,6 +262,8 @@ function buildSnapshot() {
       requests: diagnostics.netReqs,
       bytesMB: +(diagnostics.netBytes / 1048576).toFixed(2),
     },
+    bsBridge: window.__bsBridgeStats || null,
+    quickResume: window.__bsQrStats || null,
     labels: diagnostics.labels.slice(-40),
     recentDownloads: diagnostics.downloads.slice(-30),
     errors: diagnostics.errors.slice(-24),
@@ -271,6 +280,8 @@ function renderDiag() {
     `WASM:   ${s.memory.wasmMB} MiB (peak ${s.memory.wasmPeakMB})`,
     `GPU:    ${s.memory.gpuTrackedMB} MiB (peak ${s.memory.gpuPeakMB})`,
     `JS:     ${s.memory.jsUsedMB} MiB`,
+    s.bsBridge ? `Direct: ${s.bsBridge.directUploads} GPU (saved ${(s.bsBridge.wasmBytesAvoided/1048576).toFixed(1)} MiB) · pf ${s.bsBridge.prefetchHits}` : "",
+    s.quickResume ? `QRes:   saves ${s.quickResume.saves} · restored ${s.quickResume.restored}` : "",
     `Net:    ${s.network.requests} req · ${s.network.bytesMB} MiB · errors ${s.errors.length}`,
     diagnostics.notice,
   ].filter(Boolean).join("\n");
@@ -372,6 +383,7 @@ function installDelivery() {
   const assetUrl = (kind, path) => new URL("files/" + kind + "/" + path.split("/").map(encodeURIComponent).join("/"), scope).href;
   window.tinyVideoURL = path => assetUrl("video", path);
   window.tinyAssetStatus = path => {
+    if (window.__bsHasBlob?.(path)) return "ready";
     if (typeof FS !== "undefined" && FS.analyzePath(fsPath(path)).exists) return "ready";
     const job = files.get(path);
     return job ? (job.error ? "error" : "loading") : "missing";
@@ -419,6 +431,11 @@ function installDelivery() {
           if (!resp.ok) throw new Error("HTTP " + resp.status);
           data = new Uint8Array(await resp.arrayBuffer());
         }
+        if (job.kind === "image" && !job.path.toLowerCase().endsWith(".svg") && typeof window.__bsPutBlob === "function") {
+          window.__bsPutBlob(job.path, data);
+          loaded.push(job.path);
+          return;
+        }
         const file = fsPath(job.path);
         FS.mkdirTree(file.slice(0, file.lastIndexOf("/")));
         FS.writeFile(file, data, { canOwn: true });
@@ -452,7 +469,14 @@ function installDelivery() {
     }
   }
 
+  window.__bsFetchImageBlob = async path => {
+    if (!useSW) return fetchDirectRange(path);
+    const resp = await fetch(assetUrl("image", path), { signal: AbortSignal.timeout(22000), priority: "low" });
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    return new Uint8Array(await resp.arrayBuffer());
+  };
   window.tinyEnsure = (path, kind, urgent) => {
+    if (kind === "image" && window.__bsHasBlob?.(path)) return;
     if (typeof FS !== "undefined" && FS.analyzePath(fsPath(path)).exists) return;
     let job = files.get(path);
     if (!job) {
@@ -470,7 +494,8 @@ function installDelivery() {
 }
 
 async function detectSnapshot() {
-  if (params.has("nosnap")) return null;
+  // Only opt-in legacy r1 snapshots explicitly; default path uses upgraded r5 DirectGPU + QuickResume runtime!
+  if (!params.has("snapshot") || params.has("nosnap")) return null;
   const cls = snapClass();
   if (!cls) return null;
   try {
